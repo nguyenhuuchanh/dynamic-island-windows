@@ -140,6 +140,7 @@ pub(super) struct CachedGeometries {
     pub(super) maple_leaf: ID2D1PathGeometry,
     pub(super) ginkgo_leaf: ID2D1PathGeometry,
     pub(super) starburst: ID2D1PathGeometry,
+    #[allow(dead_code)]
     pub(super) hex_flare: ID2D1PathGeometry,
     pub(super) tri_play: ID2D1PathGeometry,
     pub(super) tri_prev: ID2D1PathGeometry,
@@ -817,8 +818,8 @@ fn create_pipeline(
         &ctx,
         0.0,
         1.0,
-        Rgba::new(254, 240, 138, 1.0),
-        Rgba::new(245, 158, 11, 0.0),
+        Rgba::new(255, 247, 237, 1.0),
+        Rgba::new(253, 186, 116, 0.0),
     )?;
     let cloud_sky_dark_grad = create_v_gradient(
         &ctx,

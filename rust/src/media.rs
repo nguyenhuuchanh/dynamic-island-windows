@@ -249,6 +249,7 @@ fn worker_loop(
     let mut last_hotplug_check = Instant::now();
     let mut last_media_poll = Instant::now() - Duration::from_secs(10);
     let mut last_media_sig = String::new();
+    let mut last_is_playing = false;
     let mut last_wireless_poll = Instant::now() - Duration::from_secs(28);
     let wireless_cache: Arc<Mutex<Vec<WirelessDeviceBattery>>> = Arc::new(Mutex::new(Vec::new()));
     let wireless_busy = Arc::new(AtomicBool::new(false));
@@ -515,9 +516,12 @@ fn worker_loop(
             notify_ui(hwnd);
         }
 
-        // Poll WinRT SMTC every ~1500ms (or ~3000ms in Eco mode, or immediately after transport commands)
+        // Poll WinRT SMTC (~950ms while actively playing so progress ticks smoothly every second,
+        // ~1500ms paused, ~3000ms Eco, or immediately after transport commands)
         let smtc_interval = if eco_mode {
             Duration::from_millis(3000)
+        } else if last_is_playing {
+            Duration::from_millis(950)
         } else {
             Duration::from_millis(1500)
         };
@@ -533,6 +537,7 @@ fn worker_loop(
                 &mut art_id_seq,
                 &shutdown,
             );
+            last_is_playing = info.has_media && info.is_playing;
             let sig = format!(
                 "{}|{}|{}|{}|{}|{}|{}",
                 info.has_media,
@@ -727,11 +732,17 @@ fn read_smtc(
         return MediaInfo::default();
     };
 
-    let is_playing = session
-        .GetPlaybackInfo()
-        .and_then(|pb| pb.PlaybackStatus())
+    let pb_info = session.GetPlaybackInfo().ok();
+    let is_playing = pb_info
+        .as_ref()
+        .and_then(|pb| pb.PlaybackStatus().ok())
         .map(|s| s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
         .unwrap_or(false);
+    let playback_rate = pb_info
+        .as_ref()
+        .and_then(|pb| pb.PlaybackRate().ok())
+        .and_then(|r| r.Value().ok())
+        .unwrap_or(1.0);
 
     let props = session
         .TryGetMediaPropertiesAsync()
@@ -765,12 +776,16 @@ fn read_smtc(
             let st = tl.StartTime().unwrap_or(TimeSpan { Duration: 0 }).Duration;
             let en = tl.EndTime().unwrap_or(TimeSpan { Duration: 0 }).Duration;
             let po = tl.Position().unwrap_or(TimeSpan { Duration: 0 }).Duration;
-            let dur = ((en - st).max(0) as f64) / 10_000_000.0;
-            let mut pos = ((po - st).max(0) as f64) / 10_000_000.0;
-            if dur > 0.0 && pos > dur {
-                pos = dur;
-            }
-            (pos, dur)
+            let updated_ut = tl.LastUpdatedTime().map(|dt| dt.UniversalTime).unwrap_or(0);
+            compute_live_position_sec(
+                st,
+                en,
+                po,
+                updated_ut,
+                now_windows_ut_100ns(),
+                is_playing,
+                playback_rate,
+            )
         }
         Err(_) => (0.0, 0.0),
     };
@@ -967,6 +982,49 @@ fn extract_accent(art: &AlbumArtData) -> Rgba {
     )
 }
 
+// 100ns ticks between 1601-01-01 (Windows FILETIME / WinRT DateTime epoch) and 1970-01-01 (Unix epoch)
+const WINDOWS_EPOCH_OFFSET_100NS: i64 = 116_444_736_000_000_000;
+
+fn now_windows_ut_100ns() -> i64 {
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => WINDOWS_EPOCH_OFFSET_100NS
+            .saturating_add((d.as_secs() as i64).saturating_mul(10_000_000))
+            .saturating_add((d.subsec_nanos() / 100) as i64),
+        Err(_) => 0,
+    }
+}
+
+/// Extrapolates real-time SMTC playback position using `LastUpdatedTime` while playing.
+/// Browsers (Chrome/Edge/YouTube) only update `Position` on play/pause/seek/track change,
+/// so without extrapolation the progress bar stays frozen at the last snapshot timestamp.
+pub fn compute_live_position_sec(
+    start_ticks: i64,
+    end_ticks: i64,
+    pos_ticks: i64,
+    last_updated_ut: i64,
+    now_ut: i64,
+    is_playing: bool,
+    playback_rate: f64,
+) -> (f64, f64) {
+    let dur_sec = ((end_ticks.saturating_sub(start_ticks)).max(0) as f64) / 10_000_000.0;
+    let mut pos_sec = ((pos_ticks.saturating_sub(start_ticks)).max(0) as f64) / 10_000_000.0;
+    if is_playing && last_updated_ut > WINDOWS_EPOCH_OFFSET_100NS && now_ut > last_updated_ut {
+        let elapsed_sec = ((now_ut - last_updated_ut) as f64) / 10_000_000.0;
+        if elapsed_sec.is_finite() && elapsed_sec > 0.0 && elapsed_sec <= 86_400.0 {
+            let rate = if playback_rate.is_finite() {
+                playback_rate.clamp(0.25, 4.0)
+            } else {
+                1.0
+            };
+            pos_sec += elapsed_sec * rate;
+        }
+    }
+    if dur_sec > 0.0 && pos_sec > dur_sec {
+        pos_sec = dur_sec;
+    }
+    (pos_sec.max(0.0), dur_sec.max(0.0))
+}
+
 pub fn format_secs(secs_f: f64) -> String {
     let s = secs_f.max(0.0) as u64;
     let h = s / 3600;
@@ -1006,5 +1064,72 @@ fn format_source_app(raw: &str) -> String {
             .next()
             .unwrap_or("Hệ thống")
             .to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T_100NS: i64 = 10_000_000;
+    const BASE_NOW: i64 = WINDOWS_EPOCH_OFFSET_100NS + 1_798_700_000 * T_100NS;
+
+    #[test]
+    fn smtc_extrapolates_live_position_only_while_playing() {
+        let start = 0;
+        let end = 256 * T_100NS; // 04:16
+        let pos = 192 * T_100NS; // 03:12 snapshot
+        let updated = BASE_NOW - 18 * T_100NS; // 18s ago
+
+        let (p_play, d_play) =
+            compute_live_position_sec(start, end, pos, updated, BASE_NOW, true, 1.0);
+        assert!((p_play - 210.0).abs() < 0.01);
+        assert!((d_play - 256.0).abs() < 0.01);
+        assert_eq!(format_secs(p_play), "03:30");
+
+        let (p_pause, _) =
+            compute_live_position_sec(start, end, pos, updated, BASE_NOW, false, 1.0);
+        assert!((p_pause - 192.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn smtc_respects_playback_rate_and_clamps_to_duration() {
+        let start = 0;
+        let end = 100 * T_100NS;
+        let pos = 20 * T_100NS;
+        let updated = BASE_NOW - 10 * T_100NS;
+
+        let (p_fast, _) =
+            compute_live_position_sec(start, end, pos, updated, BASE_NOW, true, 1.5);
+        assert!((p_fast - 35.0).abs() < 0.01);
+
+        let (p_end, _) =
+            compute_live_position_sec(start, end, 95 * T_100NS, updated, BASE_NOW, true, 2.0);
+        assert!((p_end - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn smtc_ignores_invalid_or_future_timestamps() {
+        let start = 0;
+        let end = 200 * T_100NS;
+        let pos = 50 * T_100NS;
+
+        let (p_zero, _) = compute_live_position_sec(start, end, pos, 0, BASE_NOW, true, 1.0);
+        assert!((p_zero - 50.0).abs() < 0.01);
+
+        let (p_future, _) =
+            compute_live_position_sec(start, end, pos, BASE_NOW + 5 * T_100NS, BASE_NOW, true, 1.0);
+        assert!((p_future - 50.0).abs() < 0.01);
+
+        let (p_huge, _) = compute_live_position_sec(
+            start,
+            end,
+            pos,
+            BASE_NOW - 100_000 * T_100NS,
+            BASE_NOW,
+            true,
+            1.0,
+        );
+        assert!((p_huge - 50.0).abs() < 0.01);
     }
 }

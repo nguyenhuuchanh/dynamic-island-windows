@@ -980,7 +980,15 @@ fn main() {
                     state.volume_percent = snap.volume_percent;
                     state.is_muted = snap.is_muted;
                     state.audio_device_name = snap.audio_device_name;
-                    state.media = snap.media;
+                    if dragging_seek {
+                        let kept_prog = state.media.progress;
+                        let kept_pos = state.media.pos_text.clone();
+                        state.media = snap.media;
+                        state.media.progress = kept_prog;
+                        state.media.pos_text = kept_pos;
+                    } else {
+                        state.media = snap.media;
+                    }
                     state.app_sessions = snap.app_sessions;
                     state.clamp_mixer_scroll();
 
@@ -1510,6 +1518,10 @@ fn main() {
                                     dragging_seek = true;
                                     let ratio = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
                                     state.media.progress = ratio;
+                                    if state.media.dur_secs > 0 {
+                                        state.media.pos_text =
+                                            media::format_secs(ratio as f64 * state.media.dur_secs as f64);
+                                    }
                                     dirty = true;
                                 }
                                 _ => {}
@@ -1565,7 +1577,12 @@ fn main() {
                         if let Some((r, _)) =
                             hits.iter().find(|(_, a)| *a == HitAction::SeekBar).copied()
                         {
-                            state.media.progress = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
+                            let ratio = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
+                            state.media.progress = ratio;
+                            if state.media.dur_secs > 0 {
+                                state.media.pos_text =
+                                    media::format_secs(ratio as f64 * state.media.dur_secs as f64);
+                            }
                             hover_dirty = true;
                         }
                     } else if state.mode == IslandMode::Compact {

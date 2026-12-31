@@ -135,8 +135,9 @@ pub(super) fn draw_animated_border(
         BorderStyle::AppleGlow => {
             // Upgraded 3-layer Apple Intelligence harmonic mesh glow (inspired by IntelligenceGlow + MusicGlow):
             // (1) soft wide ambient aura -> (2) saturated mid bloom -> (3) crisp specular filament core.
-            let chunks: usize = if is_compact { 10 } else { 12 };
-            let subs: usize = if is_compact { 2 } else { 2 };
+            // Dense 1-segment chunks eliminate visible flat color bands along the bottom edge while keeping COM allocs at 0.
+            let chunks: usize = if is_compact { 30 } else { 42 };
+            let subs: usize = 1;
             let drift = 0.085 * (state.border_breath_phase * 0.7).sin()
                 + 0.032 * (state.border_breath_phase * 0.33).sin();
             let energy = if music_playing {
