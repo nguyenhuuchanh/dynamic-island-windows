@@ -46,3 +46,7 @@ Hoặc xuất bản vào `csharp/publish/DynamicIsland.exe` rồi chạy `Launch
 
 - Toàn bộ cài đặt và kệ tệp lưu cục bộ trong `%LOCALAPPDATA%` của người dùng.
 - Không thu thập dữ liệu hay gửi thông tin ra máy chủ bên ngoài.
+
+## Giấy phép
+
+Phát hành theo giấy phép [MIT](./LICENSE).
