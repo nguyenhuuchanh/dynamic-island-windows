@@ -1,0 +1,996 @@
+<Window x:Class="DynamicIsland.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:DynamicIsland.App.Controls"
+        Title="Dynamic Island"
+        Width="232"
+        Height="48"
+        Top="0"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Focusable="False"
+        ShowActivated="False"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        FontFamily="Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI">
+    <Window.Resources>
+        <SolidColorBrush x:Key="AccentBrush" Color="#38BDF8"/>
+
+        <!-- Dynamic Liquid Glass Skin Resources (updated instantaneously by SetGlassSkin) -->
+        <LinearGradientBrush x:Key="PillBgBrush" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#F60B0E15" Offset="0"/>
+            <GradientStop Color="#FD030407" Offset="1"/>
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="RimSheenBrush" StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#44FFFFFF" Offset="0"/>
+            <GradientStop Color="#00FFFFFF" Offset="1"/>
+        </LinearGradientBrush>
+        <SolidColorBrush x:Key="CardFillBrush" Color="#14FFFFFF"/>
+        <SolidColorBrush x:Key="CardBorderBrush" Color="#22FFFFFF"/>
+        <SolidColorBrush x:Key="PrimaryTextBrush" Color="#F8FAFC"/>
+        <SolidColorBrush x:Key="SecondaryTextBrush" Color="#CBD5E1"/>
+        <SolidColorBrush x:Key="MutedTextBrush" Color="#94A3B8"/>
+        <SolidColorBrush x:Key="HoverFillBrush" Color="#26FFFFFF"/>
+        <SolidColorBrush x:Key="HoverBorderBrush" Color="#38FFFFFF"/>
+        <SolidColorBrush x:Key="TrackWellBrush" Color="#26FFFFFF"/>
+        <SolidColorBrush x:Key="TabActiveFillBrush" Color="#2CFFFFFF"/>
+        <SolidColorBrush x:Key="TabActiveBorderBrush" Color="#3AFFFFFF"/>
+        <SolidColorBrush x:Key="HeroFillBrush" Color="#F8FAFC"/>
+        <SolidColorBrush x:Key="HeroHoverBrush" Color="#E2E8F0"/>
+        <SolidColorBrush x:Key="HeroBorderBrush" Color="#40FFFFFF"/>
+        <SolidColorBrush x:Key="HeroGlyphBrush" Color="#090D16"/>
+        <SolidColorBrush x:Key="GestureBarBrush" Color="#50FFFFFF"/>
+
+        <!-- Segmented frosted tab button (sits over sliding TabIndicatorCapsule) -->
+        <Style x:Key="TabPillBtn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="8.5,4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="9.5"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverFillBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Minimal circular icon button -->
+        <Style x:Key="IconCircleBtn" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Width" Value="32"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="16">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverFillBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.72"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Hero play/pause circle (38x38 default, scaled in Touch Comfort mode) -->
+        <Style x:Key="HeroPlayBtn" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource HeroFillBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Width" Value="38"/>
+            <Setter Property="Height" Value="38"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{DynamicResource HeroBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="21"
+                                RenderTransformOrigin="0.5,0.5">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HeroHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="RenderTransform">
+                                    <Setter.Value><ScaleTransform ScaleX="0.92" ScaleY="0.92"/></Setter.Value>
+                                </Setter>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Frosted pill action chip -->
+        <Style x:Key="ChipBtn" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource CardFillBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="9,3.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="9"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverFillBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource HoverBorderBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.78"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Sleek accent-tinted volume slider -->
+        <Style x:Key="IslandSlider" TargetType="Slider">
+            <Setter Property="Minimum" Value="0"/>
+            <Setter Property="Maximum" Value="100"/>
+            <Setter Property="Height" Value="20"/>
+            <Setter Property="IsMoveToPointEnabled" Value="True"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid VerticalAlignment="Center" Background="Transparent">
+                            <Border Height="4" Background="{DynamicResource TrackWellBrush}" CornerRadius="2"/>
+                            <Track x:Name="PART_Track">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="4" Background="{DynamicResource AccentBrush}" CornerRadius="2"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="Slider.IncreaseLarge" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="4" Background="Transparent"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Width="11.5" Height="11.5">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Ellipse Fill="#FFFFFF" Stroke="#480F172A" StrokeThickness="1"/>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Animated equalizer for Compact Pill -->
+        <Storyboard x:Key="EqualizerStoryboard" RepeatBehavior="Forever" AutoReverse="True">
+            <DoubleAnimation Storyboard.TargetName="EqScale1" Storyboard.TargetProperty="ScaleY" From="0.30" To="1.0" Duration="0:0:0.42"/>
+            <DoubleAnimation Storyboard.TargetName="EqScale2" Storyboard.TargetProperty="ScaleY" From="0.94" To="0.26" Duration="0:0:0.50"/>
+            <DoubleAnimation Storyboard.TargetName="EqScale3" Storyboard.TargetProperty="ScaleY" From="0.38" To="0.96" Duration="0:0:0.38"/>
+            <DoubleAnimation Storyboard.TargetName="EqScale4" Storyboard.TargetProperty="ScaleY" From="0.82" To="0.32" Duration="0:0:0.46"/>
+        </Storyboard>
+    </Window.Resources>
+
+    <!-- Dynamic window surface (232x48 compact -> 528x216 expanded; Touch Comfort: 260x56 -> 564x242), zero D3D shader effects! -->
+    <Grid Background="{x:Null}" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="14,6,14,14">
+        <Grid x:Name="PillMorphHost" HorizontalAlignment="Center" VerticalAlignment="Top" RenderTransformOrigin="0.5,0.0">
+            <Grid.RenderTransform>
+                <ScaleTransform x:Name="PillMorphScale" ScaleX="1" ScaleY="1"/>
+            </Grid.RenderTransform>
+            <!-- Layout-native concentric soft shadow silhouettes (0 GPU shader cost) -->
+            <Border x:Name="ShadowOuter" Margin="-5,3,-5,-8" Background="#0E000000" CornerRadius="19" IsHitTestVisible="False"/>
+            <Border x:Name="ShadowMid" Margin="-3,2,-3,-5" Background="#17000000" CornerRadius="17" IsHitTestVisible="False"/>
+            <Border x:Name="ShadowNear" Margin="-1,1,-1,-2.5" Background="#25000000" CornerRadius="15" IsHitTestVisible="False"/>
+
+            <Border x:Name="IslandPill"
+                    Width="204"
+                    Height="28"
+                    CornerRadius="14"
+                    BorderThickness="1.5"
+                    Background="{DynamicResource PillBgBrush}"
+                    AllowDrop="True"
+                    Cursor="Hand"
+                    Stylus.IsPressAndHoldEnabled="False"
+                    Stylus.IsFlicksEnabled="False"
+                    MouseEnter="IslandPill_MouseEnter"
+                    MouseLeave="IslandPill_MouseLeave"
+                    PreviewMouseLeftButtonDown="IslandPill_PreviewMouseLeftButtonDown"
+                    MouseMove="IslandPill_MouseMove"
+                    MouseLeftButtonUp="IslandPill_MouseLeftButtonUp"
+                    MouseRightButtonUp="IslandPill_MouseRightButtonUp"
+                    PreviewMouseWheel="IslandPill_PreviewMouseWheel"
+                    PreviewTouchDown="IslandPill_PreviewTouchDown"
+                    PreviewTouchMove="IslandPill_PreviewTouchMove"
+                    PreviewTouchUp="IslandPill_PreviewTouchUp"
+                    DragEnter="IslandPill_DragEnter"
+                    DragOver="IslandPill_DragOver"
+                    Drop="IslandPill_Drop"
+                    SizeChanged="IslandPill_SizeChanged">
+                <Border.BorderBrush>
+                    <LinearGradientBrush x:Name="PillBorderBrush" StartPoint="0,0" EndPoint="1,1">
+                        <LinearGradientBrush.RelativeTransform>
+                            <RotateTransform x:Name="PillBorderRotate" CenterX="0.5" CenterY="0.5" Angle="0"/>
+                        </LinearGradientBrush.RelativeTransform>
+                        <GradientStop x:Name="BorderStop0" Color="#9938BDF8" Offset="0.0"/>
+                        <GradientStop x:Name="BorderStop1" Color="#33818CF8" Offset="0.25"/>
+                        <GradientStop x:Name="BorderStop2" Color="#CCBAE6FD" Offset="0.5"/>
+                        <GradientStop x:Name="BorderStop3" Color="#2E38BDF8" Offset="0.75"/>
+                        <GradientStop x:Name="BorderStop4" Color="#88818CF8" Offset="1.0"/>
+                    </LinearGradientBrush>
+                </Border.BorderBrush>
+
+                <!-- Inner clipped container keeps glow, sheen, ripples & album art strictly inside rounded corners -->
+                <Grid x:Name="PillInner" SizeChanged="PillInner_SizeChanged">
+                    <!-- Dynamic Ambient Album-Art Glow (LinearGradientBrush = 6x faster in software mode than RadialGradientBrush) -->
+                    <Rectangle x:Name="AmbientGlowRect" IsHitTestVisible="False" Opacity="0.0">
+                        <Rectangle.Fill>
+                            <LinearGradientBrush x:Name="AmbientGlowBrush" StartPoint="0.04,0.22" EndPoint="0.82,0.88">
+                                <GradientStop x:Name="GlowColorStop" Color="#38BDF8" Offset="0.0"/>
+                                <GradientStop Color="#00000000" Offset="0.88"/>
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+
+                    <!-- Liquid Glass Top Specular Rim Sheen -->
+                    <Rectangle Height="38" VerticalAlignment="Top" IsHitTestVisible="False" Opacity="0.38" Fill="{DynamicResource RimSheenBrush}"/>
+
+                    <!-- Living atmospheric background layer (non-interactive, clipped inside PillInner) -->
+                    <controls:AmbientEffectOverlay x:Name="AmbientOverlay"/>
+
+                    <!-- Optical inner rim bleed (zero BlurEffect overhead) -->
+                    <Border x:Name="InnerRimGlow" IsHitTestVisible="False" BorderThickness="2.4" Opacity="0.22" CornerRadius="12.5">
+                        <Border.BorderBrush>
+                            <LinearGradientBrush x:Name="InnerRimBrush" StartPoint="0,0" EndPoint="1,1">
+                                <LinearGradientBrush.RelativeTransform>
+                                    <RotateTransform x:Name="InnerRimRotate" CenterX="0.5" CenterY="0.5" Angle="180"/>
+                                </LinearGradientBrush.RelativeTransform>
+                                <GradientStop x:Name="InnerRimStop0" Color="#6638BDF8" Offset="0.0"/>
+                                <GradientStop x:Name="InnerRimStop1" Color="#00000000" Offset="0.5"/>
+                                <GradientStop x:Name="InnerRimStop2" Color="#55818CF8" Offset="1.0"/>
+                            </LinearGradientBrush>
+                        </Border.BorderBrush>
+                    </Border>
+
+                    <!-- 1. COMPACT PILL VIEW (204x28 normal / 232x36 Touch Comfort) -->
+                    <Grid x:Name="CompactView" Margin="6,0,10,0" Visibility="Visible">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Spinning vinyl thumb or sleek glass mode/theme badge -->
+                        <Grid x:Name="CompactOrbHost" Width="19" Height="19" VerticalAlignment="Center" Margin="0,0,6.5,0">
+                            <Grid x:Name="CompactOrb" Width="19" Height="19">
+                                <Ellipse x:Name="CompactOrbBg" Fill="#2438BDF8" Stroke="#667DD3FC" StrokeThickness="0.95"/>
+                                <Path x:Name="CompactOrbGlyph" Width="10.5" Height="10.5" Stretch="Uniform"
+                                      Stroke="#BAE6FD" StrokeThickness="1.45"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"
+                                      Data="M3.5,11.5 L11,11.5 C12.4,11.5 13.5,10.5 13.5,9.2 C13.5,8.0 12.6,7.0 11.4,6.9 C11.0,4.7 9.1,3.2 6.9,3.2 C4.5,3.2 2.6,5.1 2.6,7.5 C1.7,7.9 1.2,8.7 1.2,9.6 C1.2,10.7 2.2,11.5 3.5,11.5 Z"/>
+                            </Grid>
+                            <Ellipse x:Name="CompactThumbCircle" Width="19" Height="19" Visibility="Collapsed"
+                                     RenderOptions.BitmapScalingMode="HighQuality"
+                                     Stroke="{DynamicResource CardBorderBrush}" StrokeThickness="0.9"
+                                     RenderTransformOrigin="0.5,0.5">
+                                <Ellipse.Fill>
+                                    <ImageBrush x:Name="CompactThumbBrush" Stretch="UniformToFill"/>
+                                </Ellipse.Fill>
+                                <Ellipse.RenderTransform>
+                                    <RotateTransform x:Name="CompactThumbRotate" Angle="0"/>
+                                </Ellipse.RenderTransform>
+                            </Ellipse>
+                            <Ellipse x:Name="CompactVinylPin" Width="4.2" Height="4.2" Fill="#E6090D16"
+                                     Stroke="#66FFFFFF" StrokeThickness="0.6" Visibility="Collapsed" IsHitTestVisible="False"/>
+                        </Grid>
+
+                        <TextBlock x:Name="CompactTitleText"
+                                   Grid.Column="1"
+                                   Text="20:30"
+                                   Foreground="{DynamicResource PrimaryTextBrush}"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"/>
+
+                        <!-- Animated accent equalizer when media plays -->
+                        <StackPanel x:Name="CompactRightEq" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="7,0,0,0" Visibility="Collapsed">
+                            <Rectangle Width="2.3" Height="11.5" RadiusX="1.15" RadiusY="1.15" Fill="{DynamicResource AccentBrush}" Margin="0,0,1.7,0" RenderTransformOrigin="0.5,1">
+                                <Rectangle.RenderTransform><ScaleTransform x:Name="EqScale1" ScaleY="0.4"/></Rectangle.RenderTransform>
+                            </Rectangle>
+                            <Rectangle Width="2.3" Height="11.5" RadiusX="1.15" RadiusY="1.15" Fill="{DynamicResource AccentBrush}" Margin="0,0,1.7,0" RenderTransformOrigin="0.5,1" Opacity="0.88">
+                                <Rectangle.RenderTransform><ScaleTransform x:Name="EqScale2" ScaleY="0.8"/></Rectangle.RenderTransform>
+                            </Rectangle>
+                            <Rectangle Width="2.3" Height="11.5" RadiusX="1.15" RadiusY="1.15" Fill="{DynamicResource AccentBrush}" Margin="0,0,1.7,0" RenderTransformOrigin="0.5,1" Opacity="0.78">
+                                <Rectangle.RenderTransform><ScaleTransform x:Name="EqScale3" ScaleY="0.5"/></Rectangle.RenderTransform>
+                            </Rectangle>
+                            <Rectangle Width="2.3" Height="11.5" RadiusX="1.15" RadiusY="1.15" Fill="{DynamicResource AccentBrush}" RenderTransformOrigin="0.5,1" Opacity="0.92">
+                                <Rectangle.RenderTransform><ScaleTransform x:Name="EqScale4" ScaleY="0.7"/></Rectangle.RenderTransform>
+                            </Rectangle>
+                        </StackPanel>
+
+                        <!-- Apple-style hollow capsule battery / headphone / pomodoro badge -->
+                        <StackPanel x:Name="CompactRightBadge" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                            <Path x:Name="CompactBadgeIcon" Width="11" Height="11" Stretch="Uniform" Fill="#A7F3D0" Margin="0,0,4,0" Visibility="Collapsed"
+                                  Data="M4,6 C4,3.8 5.8,2 8,2 C10.2,2 12,3.8 12,6 L12,10 C12,10.6 11.6,11 11,11 L10,11 L10,6 C10,4.9 9.1,4 8,4 C6.9,4 6,4.9 6,6 L6,11 L5,11 C4.4,11 4,10.6 4,10 Z"/>
+                            <controls:BatteryIcon x:Name="CompactBatteryGauge" Width="20" Height="10" Margin="0,0,4.5,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="CompactBadgeText" Text="--%" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- 2. TRANSIENT HUD VIEW (320x58) -->
+                    <Grid x:Name="HudView" Margin="16,0,16,0" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Border Width="32" Height="32" CornerRadius="16" Background="{DynamicResource CardFillBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
+                                VerticalAlignment="Center" Margin="0,0,11,0">
+                            <Path x:Name="HudIconPath" Width="15" Height="15" Stretch="Uniform" Stroke="#38BDF8" StrokeThickness="1.7"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"
+                                  Data="M2,6 L5.5,6 L9.5,2.5 L9.5,13.5 L5.5,10 L2,10 Z M12,5.5 C13.5,7 13.5,9 12,10.5"/>
+                        </Border>
+
+                        <TextBlock x:Name="HudTitleText" Grid.Column="1" Text="Âm lượng" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="12.5" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Margin="0,0,12,0"/>
+
+                        <Grid Grid.Column="2" Height="4.5" VerticalAlignment="Center">
+                            <Border Background="{DynamicResource TrackWellBrush}" CornerRadius="2.25"/>
+                            <Border x:Name="HudProgressBar" HorizontalAlignment="Left" Width="80" Background="#38BDF8" CornerRadius="2.25"/>
+                        </Grid>
+
+                        <TextBlock x:Name="HudValueText" Grid.Column="3" Text="70%" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" Margin="10,0,0,0"/>
+                    </Grid>
+
+                    <!-- 3. EXPANDED VIEW (500x196 normal / 536x222 Touch Comfort) -->
+                    <Grid x:Name="ExpandedView" Margin="13,10,13,6" Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- Top Glass Segmented Bar + Skin/Border/Theme Controls -->
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <Border Background="{DynamicResource CardFillBrush}"
+                                    BorderBrush="{DynamicResource CardBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12"
+                                    Padding="2.5"
+                                    HorizontalAlignment="Left">
+                                <Grid x:Name="TabBarTrackGrid">
+                                    <!-- Sliding Active Tab Capsule gliding behind the 4 tab buttons -->
+                                    <Border x:Name="TabIndicatorCapsule"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Stretch"
+                                            Width="58"
+                                            CornerRadius="9.5"
+                                            Background="{DynamicResource TabActiveFillBrush}"
+                                            BorderBrush="{DynamicResource TabActiveBorderBrush}"
+                                            BorderThickness="1"
+                                            IsHitTestVisible="False">
+                                        <Border.RenderTransform>
+                                            <TranslateTransform x:Name="TabIndicatorTranslate" X="0"/>
+                                        </Border.RenderTransform>
+                                    </Border>
+
+                                    <StackPanel x:Name="TabButtonsPanel" Orientation="Horizontal">
+                                        <Button x:Name="TabMusicBtn" Style="{StaticResource TabPillBtn}" Click="TabMusicBtn_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Width="10.5" Height="10.5" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                      StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Margin="0,0,4,0"
+                                                      Data="M9,18 L9,5 L21,3 L21,16 M6,18 A3,3 0 1,1 6,17.99 M18,16 A3,3 0 1,1 18,15.99"/>
+                                                <TextBlock Text="Nhạc" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="TabShelfBtn" Style="{StaticResource TabPillBtn}" Click="TabShelfBtn_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Width="10.5" Height="10.5" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                      StrokeThickness="1.8" StrokeLineJoin="Round" Fill="Transparent" Margin="0,0,4,0"
+                                                      Data="M2,5 L7,5 L9,7 L18,7 L18,16 L2,16 Z"/>
+                                                <TextBlock Text="Khay" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="TabFocusBtn" Style="{StaticResource TabPillBtn}" Click="TabFocusBtn_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Width="10.5" Height="10.5" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                      StrokeThickness="1.8" StrokeStartLineCap="Round" Fill="Transparent" Margin="0,0,4,0"
+                                                      Data="M9,2 A7,7 0 1,1 8.99,2 M9,5.5 L9,9.2 L11.6,11"/>
+                                                <TextBlock Text="Tập trung" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="TabToolsBtn" Style="{StaticResource TabPillBtn}" Click="TabToolsBtn_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Width="10.5" Height="10.5" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                      StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Margin="0,0,4,0"
+                                                      Data="M9,1 L3,9 L8,9 L7,15 L13,7 L8,7 Z"/>
+                                                <TextBlock Text="Tiện ích" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <Button x:Name="SkinCycleBtn" Style="{StaticResource ChipBtn}" Padding="0" Width="25" Height="23" Margin="0,0,4,0"
+                                        ToolTip="Giao diện vỏ: Đen Obsidian (bấm để đổi)"
+                                        Click="SkinCycleBtn_Click">
+                                    <Path x:Name="SkinCycleIcon" Width="11.5" Height="11.5" Stretch="Uniform" Stroke="#38BDF8" StrokeThickness="1.45"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"
+                                          Data="M7,1.4 L12.4,6.8 L7,12.6 L1.6,6.8 Z M4.2,6.8 L9.8,6.8"/>
+                                </Button>
+                                <Button x:Name="BorderCycleBtn" Style="{StaticResource ChipBtn}" Padding="0" Width="25" Height="23" Margin="0,0,4,0"
+                                        ToolTip="Viền động: Cực quang (bấm để đổi)"
+                                        Click="BorderCycleBtn_Click">
+                                    <Path x:Name="BorderCycleIcon" Width="12.5" Height="11" Stretch="Uniform" Stroke="#7DD3FC" StrokeThickness="1.35"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"
+                                          Data="M2.5,4.5 C2.5,3.4 3.4,2.5 4.5,2.5 L9.5,2.5 C10.6,2.5 11.5,3.4 11.5,4.5 L11.5,8.5 C11.5,9.6 10.6,10.5 9.5,10.5 L4.5,10.5 C3.4,10.5 2.5,9.6 2.5,8.5 Z M11.5,1.2 L12.1,2.6 L13.5,3.2 L12.1,3.8 L11.5,5.2 L10.9,3.8 L9.5,3.2 L10.9,2.6 Z"/>
+                                </Button>
+                                <Button x:Name="ThemeCycleBtn" Style="{StaticResource ChipBtn}" Padding="6.5,2.5" Margin="0,0,5,0"
+                                        ToolTip="Đổi hiệu ứng nền (Sóng mây, Tuyết rơi, Hoa đào, Lá vàng, Nắng chói, Tắt)"
+                                        Click="ThemeCycleBtn_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path x:Name="ThemeCycleIcon" Width="10" Height="10" Stretch="Uniform" Stroke="#7DD3FC" StrokeThickness="1.5"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Margin="0,0,3.5,0"
+                                              Data="M8,1.5 L9.3,5.2 L13,6.5 L9.3,7.8 L8,11.5 L6.7,7.8 L3,6.5 L6.7,5.2 Z"/>
+                                        <TextBlock x:Name="ThemeCycleText" Text="Mây" FontSize="10.5" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock x:Name="ExpandedClockText" Text="20:30" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" FontWeight="SemiBold"
+                                           VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                <Button x:Name="HeaderCollapseBtn" Style="{StaticResource IconCircleBtn}" Width="23" Height="23" Background="{DynamicResource CardFillBrush}" Margin="0,0,3.5,0" ToolTip="Thu gọn" Click="CollapseBtn_Click">
+                                    <Path Width="9" Height="9" Stretch="Uniform" Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M2,7 L6,3 L10,7"/>
+                                </Button>
+                                <Button x:Name="QuitBtn" Style="{StaticResource IconCircleBtn}" Width="23" Height="23" Background="#2238BDF8"
+                                        ToolTip="Tắt tạm Dynamic Island (0% CPU • Bấm Ctrl+Shift+D hoặc icon khay để bật lại)" Click="QuitBtn_Click">
+                                    <Path Width="10" Height="10" Stretch="Uniform" Stroke="#7DD3FC" StrokeThickness="1.75"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"
+                                          Data="M6,1.2 L6,5.8 M3.1,2.9 A4.4,4.4 0 1,0 8.9,2.9"/>
+                                </Button>
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- TAB CONTENT HOST (supports directional slide + fade swipe transitions) -->
+                        <Grid x:Name="TabBodyHost" Grid.Row="1">
+                            <Grid.RenderTransform>
+                                <TranslateTransform x:Name="TabSlideTransform" X="0"/>
+                            </Grid.RenderTransform>
+
+                            <!-- TAB 1: MUSIC -->
+                            <Grid x:Name="MusicTabContent" Visibility="Visible">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <Grid Grid.Row="0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- Studio Showcase 60x60 Squircle Album Art -->
+                                    <Grid x:Name="AlbumArtHost" Width="60" Height="60" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                        <Grid.RenderTransform>
+                                            <ScaleTransform x:Name="AlbumCoverScale" ScaleX="0.93" ScaleY="0.93"/>
+                                        </Grid.RenderTransform>
+
+                                        <!-- Behind-cover breathing accent aura -->
+                                        <Rectangle x:Name="AlbumCoverAura" Margin="-4" RadiusX="17" RadiusY="17" Opacity="0.0" IsHitTestVisible="False">
+                                            <Rectangle.Fill>
+                                                <LinearGradientBrush StartPoint="0.08,0.08" EndPoint="0.92,0.92">
+                                                    <GradientStop x:Name="AlbumAuraStop" Color="#38BDF8" Offset="0.0"/>
+                                                    <GradientStop Color="#00000000" Offset="1.0"/>
+                                                </LinearGradientBrush>
+                                            </Rectangle.Fill>
+                                        </Rectangle>
+
+                                        <!-- Layered Studio Vinyl-Disc Fallback Artwork -->
+                                        <Grid x:Name="MusicFallbackArt">
+                                            <Rectangle RadiusX="14" RadiusY="14">
+                                                <Rectangle.Fill>
+                                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                                        <GradientStop Color="#111827" Offset="0"/>
+                                                        <GradientStop Color="#1E1B4B" Offset="0.55"/>
+                                                        <GradientStop Color="#0F172A" Offset="1"/>
+                                                    </LinearGradientBrush>
+                                                </Rectangle.Fill>
+                                            </Rectangle>
+                                            <Ellipse Width="46" Height="46" Stroke="#1EFFFFFF" StrokeThickness="1" Fill="Transparent"/>
+                                            <Ellipse Width="34" Height="34" Stroke="#16FFFFFF" StrokeThickness="1" Fill="Transparent"/>
+                                            <Ellipse Width="22" Height="22" Fill="{DynamicResource AccentBrush}" Opacity="0.28"/>
+                                            <Path Width="18" Height="18" Stretch="Uniform" Stroke="#F0FFFFFF" StrokeThickness="1.75"
+                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"
+                                                  Data="M9,18 L9,5 L21,3 L21,16 M6,18 A3,3 0 1,1 6,17.99 M18,16 A3,3 0 1,1 18,15.99"/>
+                                        </Grid>
+
+                                        <Rectangle x:Name="MusicThumbRect" RadiusX="14" RadiusY="14" Visibility="Collapsed"
+                                                   RenderOptions.BitmapScalingMode="HighQuality">
+                                            <Rectangle.Fill>
+                                                <ImageBrush x:Name="MusicThumbBrush" Stretch="UniformToFill"/>
+                                            </Rectangle.Fill>
+                                        </Rectangle>
+
+                                        <!-- Laminated diagonal glass sheen -->
+                                        <Rectangle RadiusX="14" RadiusY="14" IsHitTestVisible="False">
+                                            <Rectangle.Fill>
+                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0.85,0.65">
+                                                    <GradientStop Color="#2AFFFFFF" Offset="0"/>
+                                                    <GradientStop Color="#05FFFFFF" Offset="0.45"/>
+                                                    <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                                </LinearGradientBrush>
+                                            </Rectangle.Fill>
+                                        </Rectangle>
+
+                                        <!-- Crisp glass specular rim around squircle cover -->
+                                        <Rectangle RadiusX="14" RadiusY="14" Stroke="#3AFFFFFF" StrokeThickness="1" Fill="Transparent" IsHitTestVisible="False"/>
+                                    </Grid>
+
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,8,0">
+                                        <TextBlock x:Name="MusicTitleText" Text="Chưa có nhạc đang phát" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="13.5" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                        <Grid Margin="0,3,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <controls:AudioVisualizerBar x:Name="MusicVisualizer" Width="34" Height="16" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="MusicArtistText" Grid.Column="1" Text="Mở YouTube, Chrome hoặc Spotify"
+                                                       Foreground="{DynamicResource MutedTextBrush}" FontSize="11.5"
+                                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="PrevTrackBtn" Style="{StaticResource IconCircleBtn}" Width="32" Height="32" Margin="0,0,4,0" ToolTip="Bài trước" Click="PrevTrack_Click">
+                                            <Path Width="11.5" Height="11.5" Stretch="Uniform" Fill="{DynamicResource SecondaryTextBrush}" Data="M2,2 L4,2 L4,14 L2,14 Z M13,2 L5,8 L13,14 Z"/>
+                                        </Button>
+                                        <Button x:Name="HeroPlayPauseBtn" Style="{StaticResource HeroPlayBtn}" Width="38" Height="38" Margin="0,0,4,0" ToolTip="Phát / Tạm dừng" Click="PlayPause_Click">
+                                            <Path x:Name="PlayPauseIcon" Width="12.5" Height="12.5" Stretch="Uniform" Fill="{DynamicResource HeroGlyphBrush}" Margin="1.5,0,0,0"
+                                                  Data="M4,2 L13,8 L4,14 Z"/>
+                                        </Button>
+                                        <Button x:Name="NextTrackBtn" Style="{StaticResource IconCircleBtn}" Width="32" Height="32" ToolTip="Bài tiếp" Click="NextTrack_Click">
+                                            <Path Width="11.5" Height="11.5" Stretch="Uniform" Fill="{DynamicResource SecondaryTextBrush}" Data="M12,2 L14,2 L14,14 L12,14 Z M3,2 L11,8 L3,14 Z"/>
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+
+                                <!-- Interactive Touch-Scrubbing Accent Progress Bar (16px transparent touch hit-zone) -->
+                                <Grid Grid.Row="1" Margin="0,6,0,5">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="MusicPosText" Text="00:00" Foreground="{DynamicResource MutedTextBrush}" FontSize="10.5" FontWeight="Medium" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                                    <Grid x:Name="MusicScrubHitBar"
+                                          Grid.Column="1"
+                                          Height="16"
+                                          Background="Transparent"
+                                          Cursor="Hand"
+                                          VerticalAlignment="Center"
+                                          MouseEnter="MusicScrubHitBar_MouseEnter"
+                                          MouseLeave="MusicScrubHitBar_MouseLeave"
+                                          MouseLeftButtonDown="MusicScrubHitBar_MouseLeftButtonDown"
+                                          MouseMove="MusicScrubHitBar_MouseMove"
+                                          MouseLeftButtonUp="MusicScrubHitBar_MouseLeftButtonUp"
+                                          SizeChanged="MusicScrubHitBar_SizeChanged">
+                                        <Grid x:Name="MusicTrackHost" Height="4.5" VerticalAlignment="Center">
+                                            <Border x:Name="MusicTrackWell" Background="{DynamicResource TrackWellBrush}" CornerRadius="2.25"/>
+                                            <Border x:Name="MusicProgressBar" HorizontalAlignment="Left" Width="0" Background="{DynamicResource AccentBrush}" CornerRadius="2.25"/>
+                                        </Grid>
+                                        <Canvas IsHitTestVisible="False" VerticalAlignment="Center" Height="16">
+                                            <Ellipse x:Name="MusicScrubThumb"
+                                                     Width="11"
+                                                     Height="11"
+                                                     Canvas.Top="2.5"
+                                                     Canvas.Left="-5.5"
+                                                     Fill="#FFFFFF"
+                                                     Stroke="{DynamicResource AccentBrush}"
+                                                     StrokeThickness="1.8"
+                                                     Opacity="0.0"/>
+                                        </Canvas>
+                                    </Grid>
+                                    <TextBlock x:Name="MusicDurText" Grid.Column="2" Text="00:00" Foreground="{DynamicResource MutedTextBrush}" FontSize="10.5" FontWeight="Medium" VerticalAlignment="Center" Margin="9,0,0,0"/>
+                                </Grid>
+
+                                <!-- Integrated Volume & Crisp Battery/BT Icon Chip -->
+                                <Grid Grid.Row="2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button x:Name="MuteToggleBtn" Style="{StaticResource IconCircleBtn}" Width="26" Height="26" Margin="0,0,5,0"
+                                            ToolTip="Tắt / Bật tiếng" Click="MuteToggle_Click">
+                                        <Path x:Name="MuteIconPath" Width="13" Height="13" Stretch="Uniform" Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="1.6"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent"
+                                              Data="M2,6 L5,6 L9,2.5 L9,13.5 L5,10 L2,10 Z M12,5.5 C13.6,7 13.6,9 12,10.5"/>
+                                    </Button>
+                                    <Slider x:Name="VolumeSlider" Grid.Column="1" Style="{StaticResource IslandSlider}" Value="60"
+                                            ValueChanged="VolumeSlider_ValueChanged" Margin="0,0,7,0"/>
+                                    <TextBlock x:Name="VolumePctText" Grid.Column="2" Text="60%" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" Width="32" TextAlignment="Right"/>
+
+                                    <Button x:Name="MusicBatteryBtn" Grid.Column="3" Style="{StaticResource ChipBtn}" Padding="7.5,3" Margin="8,0,0,0"
+                                            ToolTip="Bấm để mở Thiết bị &amp; Pin" Click="MusicBatteryBtn_Click">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Path x:Name="MusicBtBadgeIcon" Width="10" Height="10" Stretch="Uniform" Fill="#A7F3D0" Margin="0,0,4,0" Visibility="Collapsed"
+                                                  Data="M4,6 C4,3.8 5.8,2 8,2 C10.2,2 12,3.8 12,6 L12,10 C12,10.6 11.6,11 11,11 L10,11 L10,6 C10,4.9 9.1,4 8,4 C6.9,4 6,4.9 6,6 L6,11 L5,11 C4.4,11 4,10.6 4,10 Z"/>
+                                            <controls:BatteryIcon x:Name="MusicBatteryGauge" Width="22" Height="11" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="MusicBatteryChip" Text="--%" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Grid>
+
+                            <!-- TAB 2: FILE SHELF -->
+                            <Grid x:Name="ShelfTabContent" Visibility="Collapsed">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+
+                                <!-- Dashed Dropzone -->
+                                <Grid x:Name="ShelfEmptyHint" Grid.Row="0">
+                                    <Rectangle RadiusX="14" RadiusY="14" Fill="{DynamicResource CardFillBrush}" Stroke="{DynamicResource CardBorderBrush}" StrokeThickness="1.2" StrokeDashArray="4 3"/>
+                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <Path Width="22" Height="22" Stretch="Uniform" Stroke="#F59E0B" StrokeThickness="1.6" StrokeLineJoin="Round" Fill="Transparent"
+                                              HorizontalAlignment="Center" Margin="0,0,0,5"
+                                              Data="M2,5 L7,5 L9,7 L18,7 L18,16 L2,16 Z"/>
+                                        <TextBlock Text="Kéo thả ảnh, PDF, Word từ máy vào đây" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                        <TextBlock Text="Giữ tối đa 8 tệp • Bấm 'Mở' 1 chạm hoặc kéo sang Zalo / Chrome" Foreground="{DynamicResource MutedTextBrush}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <ScrollViewer x:Name="ShelfScroll" Grid.Row="0" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Visibility="Collapsed">
+                                    <StackPanel x:Name="ShelfItemsPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
+                                </ScrollViewer>
+
+                                <Grid Grid.Row="1" Margin="0,8,0,0">
+                                    <TextBlock x:Name="ShelfCountText" Text="0/8 tệp đang giữ" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button x:Name="ShelfCopyAllBtn" Style="{StaticResource ChipBtn}" Content="Copy tất cả" Margin="0,0,6,0" Click="CopyAllShelf_Click"/>
+                                        <Button x:Name="ShelfClearBtn" Style="{StaticResource ChipBtn}" Content="Xóa hết" Foreground="#FB7185" Click="ClearShelf_Click"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Grid>
+
+                            <!-- TAB 3: FOCUS & SYSTEM (CircularRingGauge Pomodoro + CPU/RAM Mini Gauges) -->
+                            <Grid x:Name="FocusTabContent" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="1.08*"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="1*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Pomodoro Card with 74x74 CircularRingGauge -->
+                                <Border Grid.Column="0" Background="{DynamicResource CardFillBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="14" Padding="10,6">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="*"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+
+                                        <StackPanel Grid.Row="0" Orientation="Horizontal" HorizontalAlignment="Center">
+                                            <Button x:Name="Pomo25Btn" Style="{StaticResource ChipBtn}" Content="25p" Padding="8,2" Margin="0,0,4,0" Click="Pomo25_Click"/>
+                                            <Button x:Name="Pomo45Btn" Style="{StaticResource ChipBtn}" Content="45p" Padding="8,2" Margin="0,0,4,0" Click="Pomo45_Click"/>
+                                            <Button x:Name="Pomo5Btn" Style="{StaticResource ChipBtn}" Content="Nghỉ 5p" Padding="8,2" Click="Pomo5_Click"/>
+                                        </StackPanel>
+
+                                        <Grid Grid.Row="1" Width="74" Height="74" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,2">
+                                            <controls:CircularRingGauge x:Name="PomoRingGauge" Width="74" Height="74"/>
+                                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                <TextBlock x:Name="PomoTimeText" Text="25:00" Foreground="#F59E0B" FontSize="15.5" FontWeight="Bold" HorizontalAlignment="Center"/>
+                                                <TextBlock x:Name="PomoSubLabelText" Text="Học 25p" Foreground="{DynamicResource MutedTextBrush}" FontSize="8.5" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center">
+                                            <Button x:Name="PomoStartBtn" Style="{StaticResource ChipBtn}" Background="#F59E0B" Foreground="#090D16"
+                                                    BorderThickness="0" Content="Bắt đầu" Padding="13,3" Margin="0,0,6,0" Click="PomoToggle_Click"/>
+                                            <Button x:Name="PomoResetBtn" Style="{StaticResource ChipBtn}" Content="Đặt lại" Padding="9,3" Click="PomoReset_Click"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Right: Devices & Live CPU/RAM Mini CircularRingGauges -->
+                                <Grid Grid.Column="2">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <Border Grid.Row="0" Background="{DynamicResource CardFillBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="14" Padding="10,6.5">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="*"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+
+                                            <Grid Grid.Row="0" Margin="0,0,0,3">
+                                                <TextBlock Text="Thiết bị &amp; Pin" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                    <controls:BatteryIcon x:Name="FocusBatteryGauge" Width="20" Height="10" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="LaptopBatteryText" Text="--%" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <StackPanel x:Name="BtDevicesPanel" Grid.Row="1" VerticalAlignment="Center"/>
+
+                                            <!-- Live CPU & RAM Mini Ring Gauges (26x26) -->
+                                            <Grid Grid.Row="2" Margin="0,4,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                    <Grid Width="26" Height="26" Margin="0,0,4,0">
+                                                        <controls:CircularRingGauge x:Name="CpuMiniGauge" Width="26" Height="26"/>
+                                                        <TextBlock x:Name="CpuGaugeText" Text="--" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="7.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                    </Grid>
+                                                    <TextBlock Text="CPU" Foreground="{DynamicResource MutedTextBrush}" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                </StackPanel>
+
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Grid Width="26" Height="26" Margin="0,0,4,0">
+                                                        <controls:CircularRingGauge x:Name="RamMiniGauge" Width="26" Height="26"/>
+                                                        <TextBlock x:Name="RamGaugeText" Text="--" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="7.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                    </Grid>
+                                                    <TextBlock Text="RAM" Foreground="{DynamicResource MutedTextBrush}" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                </StackPanel>
+
+                                                <TextBlock x:Name="AppRamText" Grid.Column="2" Text="-- MB"
+                                                           Foreground="{DynamicResource MutedTextBrush}" FontSize="9" FontWeight="Medium"
+                                                           HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Grid>
+                                    </Border>
+
+                                    <Grid Grid.Row="1" Margin="0,6,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="1.15*"/>
+                                            <ColumnDefinition Width="6"/>
+                                            <ColumnDefinition Width="1*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button x:Name="FocusSnipBtn" Grid.Column="0" Style="{StaticResource ChipBtn}" Height="29" Padding="6,0" Click="SnipBtn_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Width="11" Height="11" Stretch="Uniform" Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="1.5" StrokeStartLineCap="Round" Fill="Transparent" Margin="0,0,4,0"
+                                                      Data="M2,5 L2,2 L5,2 M11,2 L14,2 L14,5 M14,11 L14,14 L11,14 M5,14 L2,14 L2,11 M5,5 L11,5 L11,11 L5,11 Z"/>
+                                                <TextBlock Text="Chụp màn" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="FocusBtBtn" Grid.Column="2" Style="{StaticResource ChipBtn}" Height="29" Padding="6,0" Click="BtSettingsBtn_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Width="9" Height="11" Stretch="Uniform" Stroke="#3B82F6" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Margin="0,0,4,0"
+                                                      Data="M3,4.5 L9,9.5 L6,12 L6,2 L9,4.5 L3,9.5"/>
+                                                <TextBlock Text="Bluetooth" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                </Grid>
+                            </Grid>
+
+                            <!-- TAB 4: UTILITIES (Touch-Friendly Clipboard, Themed Quick Note, 32px Keep Awake & Color Picker) -->
+                            <Grid x:Name="ToolsTabContent" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="1.16*"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="1*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Left: RAM-only Clipboard History -->
+                                <Border Grid.Column="0" Background="{DynamicResource CardFillBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="14" Padding="9,6.5">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="*"/>
+                                        </Grid.RowDefinitions>
+
+                                        <Grid Grid.Row="0" Margin="0,0,0,5">
+                                            <TextBlock Text="Clipboard nhanh" Foreground="{DynamicResource PrimaryTextBrush}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                                <Button x:Name="ClipPauseBtn" Style="{StaticResource ChipBtn}" Content="Dừng" Padding="7,2" FontSize="9.5" Margin="0,0,4,0"
+                                                        ToolTip="Tạm dừng / tiếp tục ghi clipboard" Click="ClipPauseBtn_Click"/>
+                                                <Button x:Name="ClipClearBtn" Style="{StaticResource ChipBtn}" Content="Xóa" Foreground="#FB7185" Padding="7,2" FontSize="9.5"
+                                                        ToolTip="Xóa lịch sử clipboard trong RAM" Click="ClipClearBtn_Click"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <TextBlock x:Name="ClipEmptyHint" Grid.Row="1"
+                                                   Text="Sao chép văn bản để lưu nhanh tại đây (chỉ giữ trong RAM, tự lọc OTP/khóa bí mật)"
+                                                   Foreground="{DynamicResource MutedTextBrush}" FontSize="10" TextWrapping="Wrap"
+                                                   VerticalAlignment="Center" HorizontalAlignment="Center" TextAlignment="Center" Margin="6,0"/>
+
+                                        <ScrollViewer x:Name="ClipScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+                                            <StackPanel x:Name="ClipItemsPanel"/>
+                                        </ScrollViewer>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Right: Themed Quick Note + 32px Keep Awake & Color Picker -->
+                                <Grid Grid.Column="2">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <Border Grid.Row="0" Background="{DynamicResource CardFillBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="14" Padding="8,6">
+                                        <Grid>
+                                            <TextBlock x:Name="QuickNotePlaceholder" Text="Ghi chú nhanh (tự lưu)..."
+                                                       Foreground="{DynamicResource MutedTextBrush}" FontSize="10.5" IsHitTestVisible="False"
+                                                       Margin="2,1,0,0" TextWrapping="Wrap"/>
+                                            <TextBox x:Name="QuickNoteBox"
+                                                     Background="Transparent"
+                                                     BorderThickness="0"
+                                                     Foreground="{DynamicResource PrimaryTextBrush}"
+                                                     CaretBrush="#38BDF8"
+                                                     SelectionBrush="#6638BDF8"
+                                                     FontSize="10.5"
+                                                     AcceptsReturn="True"
+                                                     TextWrapping="Wrap"
+                                                     VerticalScrollBarVisibility="Auto"
+                                                     PreviewMouseDown="QuickNoteBox_PreviewMouseDown"
+                                                     GotKeyboardFocus="QuickNoteBox_GotKeyboardFocus"
+                                                     LostKeyboardFocus="QuickNoteBox_LostKeyboardFocus"
+                                                     TextChanged="QuickNoteBox_TextChanged"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <Grid Grid.Row="1" Margin="0,5,0,0">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="4"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="1*"/>
+                                            <ColumnDefinition Width="6"/>
+                                            <ColumnDefinition Width="1*"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <Button x:Name="KeepAwakeBtn" Grid.Row="0" Grid.Column="0" Style="{StaticResource ChipBtn}" Height="26" Padding="5,0" FontSize="10"
+                                                ToolTip="Giữ sáng màn hình (không tự ngủ)" Click="KeepAwakeBtn_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path x:Name="KeepAwakeIcon" Width="10" Height="10" Stretch="Uniform" Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="1.5"
+                                                      StrokeStartLineCap="Round" Fill="Transparent" Margin="0,0,3.5,0"
+                                                      Data="M7,4.2 A2.8,2.8 0 1,1 6.99,4.2 M7,1.2 L7,2.4 M7,11.6 L7,12.8 M1.2,7 L2.4,7 M11.6,7 L12.8,7"/>
+                                                <TextBlock x:Name="KeepAwakeText" Text="Giữ sáng" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button x:Name="ColorPickBtn" Grid.Row="0" Grid.Column="2" Style="{StaticResource ChipBtn}" Height="26" Padding="5,0" FontSize="10"
+                                                ToolTip="Chấm màu bất kỳ trên màn hình (copy #HEX)" Click="ColorPickBtn_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path Width="10" Height="10" Stretch="Uniform" Stroke="#38BDF8" StrokeThickness="1.5"
+                                                      StrokeStartLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Margin="0,0,3.5,0"
+                                                      Data="M7,1.5 A5.5,5.5 0 1,1 6.99,1.5 M7,4.2 A2.8,2.8 0 1,1 6.99,4.2 M7,0.8 L7,3 M7,11 L7,13.2 M0.8,7 L3,7 M11,7 L13.2,7"/>
+                                                <TextBlock Text="Chấm màu" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button x:Name="StartupToggleBtn" Grid.Row="2" Grid.Column="0" Style="{StaticResource ChipBtn}" Height="26" Padding="5,0" FontSize="10"
+                                                ToolTip="Tự mở sẵn Dynamic Island khi bật máy Windows" Click="StartupToggleBtn_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path x:Name="StartupToggleIcon" Width="10" Height="10" Stretch="Uniform" Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="1.55"
+                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Margin="0,0,3.5,0"
+                                                      Data="M6,1.4 L6,5.8 M3.1,2.9 A4.4,4.4 0 1,0 8.9,2.9"/>
+                                                <TextBlock x:Name="StartupToggleText" Text="Mở cùng máy" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button x:Name="DesktopShortcutBtn" Grid.Row="2" Grid.Column="2" Style="{StaticResource ChipBtn}" Height="26" Padding="5,0" FontSize="10"
+                                                ToolTip="Đặt nút Bật/Tắt Dynamic Island ra Màn hình chính &amp; Start Menu (bấm 1 cái là Bật/Tắt)" Click="DesktopShortcutBtn_Click">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Path x:Name="DesktopShortcutIcon" Width="10" Height="10" Stretch="Uniform" Stroke="#38BDF8" StrokeThickness="1.5"
+                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Margin="0,0,3.5,0"
+                                                      Data="M2,3.5 C2,2.7 2.7,2 3.5,2 L10.5,2 C11.3,2 12,2.7 12,3.5 L12,8.5 C12,9.3 11.3,10 10.5,10 L3.5,10 C2.7,10 2,9.3 2,8.5 Z M5,12 L9,12 M7,10 L7,12"/>
+                                                <TextBlock x:Name="DesktopShortcutText" Text="Nút Bật/Tắt" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                </Grid>
+                            </Grid>
+                        </Grid>
+
+                        <!-- Bottom Tactile Gesture Handle Bar (38x3.5px rounded frosted capsule: tap or swipe up to collapse!) -->
+                        <Grid x:Name="GestureHandleHitZone"
+                              Grid.Row="2"
+                              Height="10"
+                              Margin="0,3,0,0"
+                              Background="Transparent"
+                              Cursor="Hand"
+                              ToolTip="Vuốt lên hoặc chạm để thu gọn • Vuốt ngang để chuyển tab"
+                              MouseLeftButtonUp="GestureHandleHitZone_MouseLeftButtonUp">
+                            <Border x:Name="GestureHandlePill"
+                                    Width="38"
+                                    Height="3.5"
+                                    CornerRadius="1.75"
+                                    Background="{DynamicResource GestureBarBrush}"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"/>
+                        </Grid>
+                    </Grid>
+
+                    <!-- Tactile Touch Ripple & Swipe Comet Streak Overlay (topmost inside clipped PillInner) -->
+                    <controls:TouchRippleOverlay x:Name="RippleOverlay" IsHitTestVisible="False"/>
+                </Grid>
+            </Border>
+
+            <!-- Traveling rim glints sit outside PillInner clip, aligned exactly to IslandPill's 1.5px border -->
+            <controls:AnimatedBorderOverlay x:Name="BorderOverlay"
+                                            Width="{Binding ActualWidth, ElementName=IslandPill}"
+                                            Height="{Binding ActualHeight, ElementName=IslandPill}"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Top"/>
+        </Grid>
+    </Grid>
+</Window>

@@ -1,0 +1,12 @@
+rust/target/
+rust/publish/
+csharp/publish/
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+.env
+.env.*
+.DS_Store
+Thumbs.db
