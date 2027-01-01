@@ -37,13 +37,14 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     GetWindowLongPtrW, KillTimer, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassW, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, GWLP_USERDATA, HTCLIENT, HTTRANSPARENT, IDC_ARROW, MSG,
-    PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
-    WM_CANCELMODE, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES,
-    WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, HTCLIENT,
+    HTTRANSPARENT, IDC_ARROW, MSG, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use media::{MediaCmd, MediaWorker, WM_APP_WORKER_UPDATE};
@@ -109,6 +110,7 @@ enum AppEvent {
     KeyDown(u32),
     DropFiles(Vec<String>),
     ClipboardChanged,
+    RecreateTray,
     Quit,
 }
 
@@ -121,10 +123,11 @@ struct WindowBridge {
     releasing_capture: Cell<bool>,
     rbutton_down: Cell<bool>,
     last_tray_click: Cell<Option<Instant>>,
+    taskbar_created_msg: Cell<u32>,
 }
 
 impl WindowBridge {
-    fn new(dpi: u32) -> Self {
+    fn new(dpi: u32, taskbar_created_msg: u32) -> Self {
         Self {
             events: RefCell::new(Vec::with_capacity(16)),
             pill_rect_dip: Cell::new(RectF::new(164.0, 0.0, 212.0, 30.0)),
@@ -134,6 +137,7 @@ impl WindowBridge {
             releasing_capture: Cell::new(false),
             rbutton_down: Cell::new(false),
             last_tray_click: Cell::new(None),
+            taskbar_created_msg: Cell::new(taskbar_created_msg),
         }
     }
 
@@ -404,7 +408,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             PostQuitMessage(0);
             LRESULT(0)
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        _ => {
+            if let Some(b) = bridge {
+                let tb = b.taskbar_created_msg.get();
+                if tb != 0 && msg == tb {
+                    b.push(AppEvent::RecreateTray);
+                    return LRESULT(0);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
     }
 }
 
@@ -649,7 +662,8 @@ fn main() {
     };
 
     let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
-    let bridge = Box::new(WindowBridge::new(dpi));
+    let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    let bridge = Box::new(WindowBridge::new(dpi, taskbar_created_msg));
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&*bridge as *const WindowBridge) as isize);
         DragAcceptFiles(hwnd, true);
@@ -684,7 +698,7 @@ fn main() {
         let _ = RegisterHotKey(hwnd, HOTKEY_POWER_ID, mod_flags, 0x44); // VK_D
     }
 
-    let tray = TrayIcon::new(hwnd, tray_tooltip(state.is_enabled));
+    let mut tray = TrayIcon::new(hwnd, tray_tooltip(state.is_enabled));
     let worker = MediaWorker::start(hwnd, !state.is_enabled);
     let file_lock_results: Arc<Mutex<(u64, Vec<(String, FileLockStatus)>)>> =
         Arc::new(Mutex::new((0, Vec::new())));
@@ -727,7 +741,7 @@ fn main() {
     let mut dragging_pill = false;
     let mut dragging_vol = false;
     let mut dragging_seek = false;
-    let mut dragging_app_idx: Option<usize> = None;
+    let mut dragging_app_pid: Option<u32> = None;
     let mut down_hit: Option<HitAction> = None;
     let mut last_self_clip_seq: Option<u32> = None;
     let mut last_media_gen: u64 = 0;
@@ -931,12 +945,15 @@ fn main() {
         for ev in bridge.drain() {
             match ev {
                 AppEvent::Quit => running = false,
+                AppEvent::RecreateTray => {
+                    tray.add(tray_tooltip(state.is_enabled));
+                }
                 AppEvent::CancelDrag => {
                     pointer_down = false;
                     dragging_pill = false;
                     dragging_vol = false;
                     dragging_seek = false;
-                    dragging_app_idx = None;
+                    dragging_app_pid = None;
                     down_hit = None;
                 }
                 AppEvent::ClipboardChanged => {
@@ -944,6 +961,7 @@ fn main() {
                     if last_self_clip_seq == Some(seq) {
                         continue;
                     }
+                    last_self_clip_seq = None;
                     if !state.clip_history.paused {
                         if let Some(txt) = read_clipboard_text_if_safe(hwnd) {
                             let added = state.clip_history.push_text(&txt, &format_local_clock());
@@ -977,8 +995,10 @@ fn main() {
                     let apps_changed = snap.app_sessions != state.app_sessions;
 
                     last_media_gen = snap.media_generation;
-                    state.volume_percent = snap.volume_percent;
-                    state.is_muted = snap.is_muted;
+                    if !dragging_vol {
+                        state.volume_percent = snap.volume_percent;
+                        state.is_muted = snap.is_muted;
+                    }
                     state.audio_device_name = snap.audio_device_name;
                     if dragging_seek {
                         let kept_prog = state.media.progress;
@@ -989,7 +1009,20 @@ fn main() {
                     } else {
                         state.media = snap.media;
                     }
+                    let dragged_override = dragging_app_pid.and_then(|dpid| {
+                        state
+                            .app_sessions
+                            .iter()
+                            .find(|s| s.pid == dpid)
+                            .map(|s| (dpid, s.volume_percent, s.is_muted))
+                    });
                     state.app_sessions = snap.app_sessions;
+                    if let Some((dpid, vol, muted)) = dragged_override {
+                        if let Some(s) = state.app_sessions.iter_mut().find(|s| s.pid == dpid) {
+                            s.volume_percent = vol;
+                            s.is_muted = muted;
+                        }
+                    }
                     state.clamp_mixer_scroll();
 
                     if dev_switched && state.is_enabled && !state.audio_device_name.is_empty() {
@@ -1003,7 +1036,7 @@ fn main() {
                         );
                         state.wake_activity();
                         dirty = true;
-                    } else if ext_vol && vol_changed && state.is_enabled {
+                    } else if ext_vol && vol_changed && !dragging_vol && state.is_enabled {
                         let lbl = if state.is_muted {
                             "Đã tắt tiếng"
                         } else {
@@ -1031,35 +1064,37 @@ fn main() {
                         dirty = true;
                     }
 
-                    if wireless_init_done && state.is_enabled {
-                        if let Some(dev) = snap.wireless_devices.iter().find(|d| {
-                            matches!(
-                                d.kind,
-                                state::WirelessKind::Mouse | state::WirelessKind::Keyboard
-                            ) && !state.wireless_devices.iter().any(|old| {
-                                old.kind == d.kind && old.name.eq_ignore_ascii_case(&d.name)
-                            })
-                        }) {
-                            let col = if dev.percent <= 20 {
-                                Rgba::new(251, 113, 133, 1.0)
-                            } else if dev.percent <= 40 {
-                                Rgba::new(251, 191, 36, 1.0)
-                            } else {
-                                Rgba::new(52, 211, 153, 1.0)
-                            };
-                            state.trigger_hud(
-                                HudKind::Power,
-                                format!("Pin {}", dev.kind.short_label()),
-                                format!("{}%", dev.percent),
-                                dev.percent as f32 / 100.0,
-                                2.2,
-                                col,
-                            );
-                            state.wake_activity();
+                    if snap.wireless_probe_done {
+                        if wireless_init_done && state.is_enabled {
+                            if let Some(dev) = snap.wireless_devices.iter().find(|d| {
+                                matches!(
+                                    d.kind,
+                                    state::WirelessKind::Mouse | state::WirelessKind::Keyboard
+                                ) && !state.wireless_devices.iter().any(|old| {
+                                    old.kind == d.kind && old.name.eq_ignore_ascii_case(&d.name)
+                                })
+                            }) {
+                                let col = if dev.percent <= 20 {
+                                    Rgba::new(251, 113, 133, 1.0)
+                                } else if dev.percent <= 40 {
+                                    Rgba::new(251, 191, 36, 1.0)
+                                } else {
+                                    Rgba::new(52, 211, 153, 1.0)
+                                };
+                                state.trigger_hud(
+                                    HudKind::Power,
+                                    format!("Pin {}", dev.kind.short_label()),
+                                    format!("{}%", dev.percent),
+                                    dev.percent as f32 / 100.0,
+                                    2.2,
+                                    col,
+                                );
+                                state.wake_activity();
+                            }
                         }
+                        wireless_init_done = true;
+                        state.wireless_devices = snap.wireless_devices;
                     }
-                    wireless_init_done = true;
-                    state.wireless_devices = snap.wireless_devices;
 
                     let mut focus_dirty = false;
                     if snap.focus_sample_seq != 0 && snap.focus_sample_seq != last_focus_seq {
@@ -1292,6 +1327,41 @@ fn main() {
                             visual_changed = true;
                         }
                     }
+                    // Keep Pomodoro accurate (wall-clock Instant) even during 10s temp-hide.
+                    if state.pomodoro.is_running {
+                        visual_changed = true;
+                        if state.pomodoro.sync_elapsed(Instant::now()) {
+                            if state.temp_hide_until.is_some() {
+                                state.temp_hide_until = None;
+                                if !state.is_fullscreen_hidden {
+                                    unsafe {
+                                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                                    }
+                                    worker.send(MediaCmd::SetPaused(false));
+                                }
+                            }
+                            play_gentle_chime();
+                            let done_title = if state.pomodoro.is_break {
+                                "Hết giờ giải lao!"
+                            } else {
+                                "Hoàn thành phiên học!"
+                            };
+                            let done_sub = format!(
+                                "{} • Tổng {} phiên",
+                                state.pomodoro.preset_label, state.pomodoro.completed_sessions
+                            );
+                            state.trigger_hud(
+                                HudKind::Power,
+                                done_title,
+                                done_sub,
+                                1.0,
+                                3.4,
+                                Rgba::new(251, 191, 36, 1.0),
+                            );
+                            state.wake_activity();
+                        }
+                    }
+
                     if let Some(until) = state.temp_hide_until {
                         if Instant::now() >= until {
                             state.temp_hide_until = None;
@@ -1363,31 +1433,6 @@ fn main() {
                     {
                         state.battery = bat;
                         visual_changed = true;
-                    }
-
-                    if state.pomodoro.is_running {
-                        visual_changed = true;
-                        if state.pomodoro.tick_one_sec() {
-                            play_gentle_chime();
-                            let done_title = if state.pomodoro.is_break {
-                                "Hết giờ giải lao!"
-                            } else {
-                                "Hoàn thành phiên học!"
-                            };
-                            let done_sub = format!(
-                                "{} • Tổng {} phiên",
-                                state.pomodoro.preset_label, state.pomodoro.completed_sessions
-                            );
-                            state.trigger_hud(
-                                HudKind::Power,
-                                done_title,
-                                done_sub,
-                                1.0,
-                                3.4,
-                                Rgba::new(251, 191, 36, 1.0),
-                            );
-                            state.wake_activity();
-                        }
                     }
 
                     if visual_changed {
@@ -1476,7 +1521,7 @@ fn main() {
                     dragging_pill = false;
                     dragging_vol = false;
                     dragging_seek = false;
-                    dragging_app_idx = None;
+                    dragging_app_pid = None;
                     down_hit = None;
                     down_local = (x, y);
                     state.spawn_ripple(x, y, 54.0, state.active_accent());
@@ -1505,7 +1550,7 @@ fn main() {
                                 }
                                 HitAction::AppVolSlider(idx) => {
                                     if let Some(sess) = state.app_sessions.get_mut(idx) {
-                                        dragging_app_idx = Some(idx);
+                                        dragging_app_pid = Some(sess.pid);
                                         let ratio = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
                                         let v = (ratio * 100.0).round() as u8;
                                         sess.volume_percent = v;
@@ -1556,20 +1601,22 @@ fn main() {
                                 hover_dirty = true;
                             }
                         }
-                    } else if let Some(idx) = dragging_app_idx {
-                        if let Some((r, _)) = hits
-                            .iter()
-                            .find(|(_, a)| *a == HitAction::AppVolSlider(idx))
-                            .copied()
-                        {
-                            if let Some(sess) = state.app_sessions.get_mut(idx) {
-                                let ratio = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
-                                let v = (ratio * 100.0).round() as u8;
-                                if v != sess.volume_percent || sess.is_muted {
-                                    sess.volume_percent = v;
-                                    sess.is_muted = false;
-                                    worker.send(MediaCmd::SetAppVolume(sess.pid, v));
-                                    hover_dirty = true;
+                    } else if let Some(dpid) = dragging_app_pid {
+                        if let Some(idx) = state.app_sessions.iter().position(|s| s.pid == dpid) {
+                            if let Some((r, _)) = hits
+                                .iter()
+                                .find(|(_, a)| *a == HitAction::AppVolSlider(idx))
+                                .copied()
+                            {
+                                if let Some(sess) = state.app_sessions.get_mut(idx) {
+                                    let ratio = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
+                                    let v = (ratio * 100.0).round() as u8;
+                                    if v != sess.volume_percent || sess.is_muted {
+                                        sess.volume_percent = v;
+                                        sess.is_muted = false;
+                                        worker.send(MediaCmd::SetAppVolume(sess.pid, v));
+                                        hover_dirty = true;
+                                    }
                                 }
                             }
                         }
@@ -1611,8 +1658,8 @@ fn main() {
                         dragging_vol = false;
                         continue;
                     }
-                    if dragging_app_idx.is_some() {
-                        dragging_app_idx = None;
+                    if dragging_app_pid.is_some() {
+                        dragging_app_pid = None;
                         continue;
                     }
                     if dragging_seek {
@@ -1787,10 +1834,12 @@ fn main() {
                             }
                             HitAction::ClearFiles => {
                                 state.shelf.clear();
+                                state.shelf_lock_scanning = false;
+                                state.shelf_scan_gen = state.shelf_scan_gen.wrapping_add(1);
                                 settings::save_shelf_paths(&settings::shelf_path(&data_dir), &[]);
                             }
                             HitAction::ScanFileLocks => {
-                                if !state.shelf.items.is_empty() {
+                                if !state.shelf.items.is_empty() && !state.shelf_lock_scanning {
                                     state.shelf_lock_scanning = true;
                                     state.shelf_scan_gen = state.shelf_scan_gen.wrapping_add(1);
                                     let scan_gen = state.shelf_scan_gen;
@@ -1805,20 +1854,28 @@ fn main() {
                                         .collect();
                                     let results_slot = Arc::clone(&file_lock_results);
                                     let hwnd_raw = hwnd.0 as isize;
-                                    std::thread::spawn(move || {
-                                        let scanned = find_file_locks(&paths);
-                                        if let Ok(mut guard) = results_slot.lock() {
-                                            *guard = (scan_gen, scanned);
+                                    let spawned = std::thread::Builder::new()
+                                        .name("di-lock-scan".to_string())
+                                        .spawn(move || {
+                                            let scanned = find_file_locks(&paths);
+                                            if let Ok(mut guard) = results_slot.lock() {
+                                                *guard = (scan_gen, scanned);
+                                            }
+                                            unsafe {
+                                                let _ = PostMessageW(
+                                                    HWND(hwnd_raw as *mut _),
+                                                    WM_APP_FILE_LOCKS_DONE,
+                                                    WPARAM(0),
+                                                    LPARAM(0),
+                                                );
+                                            }
+                                        });
+                                    if spawned.is_err() {
+                                        state.shelf_lock_scanning = false;
+                                        for item in &mut state.shelf.items {
+                                            item.lock_status = FileLockStatus::Error;
                                         }
-                                        unsafe {
-                                            let _ = PostMessageW(
-                                                HWND(hwnd_raw as *mut _),
-                                                WM_APP_FILE_LOCKS_DONE,
-                                                WPARAM(0),
-                                                LPARAM(0),
-                                            );
-                                        }
-                                    });
+                                    }
                                 }
                             }
                             HitAction::PomoPreset(mins) => {
@@ -2049,6 +2106,12 @@ fn main() {
                         );
                         state.expand(None);
                     } else {
+                        state.temp_hide_until = None;
+                        state.is_fullscreen_hidden = false;
+                        worker.send(MediaCmd::SetPaused(false));
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        }
                         state.toggle_expand();
                     }
                 }

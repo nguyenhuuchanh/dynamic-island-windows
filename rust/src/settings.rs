@@ -195,13 +195,21 @@ const ERROR_SHARING_VIOLATION_CODE: i32 = 32;
 const ERROR_ACCESS_DENIED_CODE: i32 = 5;
 const ERROR_LOCK_VIOLATION_CODE: i32 = 33;
 const ERROR_FILE_NOT_FOUND_CODE: i32 = 2;
+const ERROR_UNABLE_TO_REMOVE_REPLACED_CODE: i32 = 1175;
+const ERROR_UNABLE_TO_MOVE_REPLACEMENT_CODE: i32 = 1176;
+const ERROR_UNABLE_TO_MOVE_REPLACEMENT_2_CODE: i32 = 1177;
 const REPLACE_RETRY_BACKOFF_MS: [u64; 5] = [25, 45, 70, 105, 150];
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn is_retryable_lock_code(code: Option<i32>) -> bool {
     matches!(
         code,
-        Some(ERROR_SHARING_VIOLATION_CODE | ERROR_ACCESS_DENIED_CODE | ERROR_LOCK_VIOLATION_CODE)
+        Some(ERROR_SHARING_VIOLATION_CODE)
+            | Some(ERROR_ACCESS_DENIED_CODE)
+            | Some(ERROR_LOCK_VIOLATION_CODE)
+            | Some(ERROR_UNABLE_TO_REMOVE_REPLACED_CODE)
+            | Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_CODE)
+            | Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2_CODE)
     )
 }
 
@@ -371,16 +379,20 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(e);
     }
 
+    let bak_seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let bak = parent.join(format!("{fname}.bak.{pid}.{bak_seq}"));
     let tmp_h = HSTRING::from(tmp.to_string_lossy().as_ref());
     let dst_h = HSTRING::from(path.to_string_lossy().as_ref());
+    let bak_h = HSTRING::from(bak.to_string_lossy().as_ref());
     let mut last_err = std::io::Error::new(ErrorKind::Other, "atomic replace failed");
+    let mut keep_tmp_as_recovery = false;
     for (attempt, &backoff_ms) in REPLACE_RETRY_BACKOFF_MS.iter().enumerate() {
         let res = unsafe {
             if path.exists() {
                 let r = ReplaceFileW(
                     PCWSTR(dst_h.as_ptr()),
                     PCWSTR(tmp_h.as_ptr()),
-                    PCWSTR::null(),
+                    PCWSTR(bak_h.as_ptr()),
                     REPLACEFILE_WRITE_THROUGH
                         | REPLACEFILE_IGNORE_MERGE_ERRORS
                         | REPLACEFILE_IGNORE_ACL_ERRORS,
@@ -407,11 +419,29 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             }
         };
         match res {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                let _ = std::fs::remove_file(&bak);
+                return Ok(());
+            }
             Err(e) => {
                 let win_code = e.code().0 & 0xFFFF;
                 last_err = std::io::Error::from_raw_os_error(win_code);
-                if is_retryable_lock_code(Some(win_code)) && attempt + 1 < REPLACE_RETRY_BACKOFF_MS.len() {
+                // On 1176/1177, ReplaceFileW may have moved/removed the original target; restore backup if missing
+                // and never delete the tmp file if it is the sole surviving valid copy.
+                if (win_code == ERROR_UNABLE_TO_MOVE_REPLACEMENT_CODE
+                    || win_code == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2_CODE)
+                    && !path.exists()
+                {
+                    if bak.exists() {
+                        let _ = std::fs::rename(&bak, path);
+                    } else if tmp.exists() {
+                        keep_tmp_as_recovery = true;
+                    }
+                }
+                if is_retryable_lock_code(Some(win_code))
+                    && tmp.exists()
+                    && attempt + 1 < REPLACE_RETRY_BACKOFF_MS.len()
+                {
                     std::thread::sleep(Duration::from_millis(backoff_ms));
                     continue;
                 }
@@ -419,7 +449,15 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             }
         }
     }
-    let _ = std::fs::remove_file(&tmp);
+    if !path.exists() && bak.exists() {
+        let _ = std::fs::rename(&bak, path);
+    }
+    if bak.exists() && path.exists() {
+        let _ = std::fs::remove_file(&bak);
+    }
+    if !keep_tmp_as_recovery && path.exists() {
+        let _ = std::fs::remove_file(&tmp);
+    }
     Err(last_err)
 }
 
@@ -804,6 +842,37 @@ mod tests {
         assert_eq!(paths.last().unwrap(), "C:\\temp\\item_0.txt");
         assert_eq!(paths.first().unwrap(), "C:\\temp\\item_7.txt");
         assert!(!paths.iter().any(|s| s.starts_with("XXXX")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retryable_lock_code_matches_individual_codes_not_bitwise_or() {
+        for c in [5, 32, 33, 1175, 1176, 1177] {
+            assert!(is_retryable_lock_code(Some(c)), "expected retryable for {c}");
+        }
+        // 32 | 5 | 33 == 37 was the previous bitwise-OR bug!
+        for c in [0, 2, 37, 87, -1] {
+            assert!(!is_retryable_lock_code(Some(c)), "expected non-retryable for {c}");
+        }
+        assert!(!is_retryable_lock_code(None));
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file_without_stray_temp_or_backup() {
+        let dir = std::env::temp_dir().join(format!("di_rs_atomic_bak_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.conf");
+
+        atomic_write(&p, b"theme=CloudWaves\n").unwrap();
+        atomic_write(&p, b"theme=Snow\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "theme=Snow\n");
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["settings.conf".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

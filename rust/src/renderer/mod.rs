@@ -24,14 +24,15 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1Factory,
-    ID2D1Factory1, ID2D1Geometry, ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RenderTarget,
-    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_ALIASED,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_BRUSH_PROPERTIES, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS1_NONE,
-    D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    ID2D1Factory1, ID2D1Geometry, ID2D1LinearGradientBrush, ID2D1PathGeometry,
+    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
+    D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_BRUSH_PROPERTIES, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
+    D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
     D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
     D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
@@ -70,6 +71,8 @@ use crate::state::{
 const D2DERR_RECREATE_TARGET_HR: i32 = 0x8899_000Cu32 as i32;
 const DXGI_ERROR_DEVICE_REMOVED_HR: i32 = 0x887A_0005u32 as i32;
 const DXGI_ERROR_DEVICE_RESET_HR: i32 = 0x887A_0007u32 as i32;
+const DXGI_ERROR_DRIVER_INTERNAL_ERROR_HR: i32 = 0x887A_0020u32 as i32;
+const DXGI_ERROR_ACCESS_LOST_HR: i32 = 0x887A_0026u32 as i32;
 const DEVICE_RECOVERY_COOLDOWN: Duration = Duration::from_secs(2);
 
 /// Zero-heap stack UTF-8 formatter so 60 FPS UI numbers/labels allocate 0 bytes on the heap.
@@ -178,6 +181,12 @@ pub(super) struct GpuPipeline {
     pub(super) starfield_sky_light_grad: ID2D1LinearGradientBrush,
     pub(super) firefly_glow_dark_grad: ID2D1LinearGradientBrush,
     pub(super) firefly_glow_light_grad: ID2D1LinearGradientBrush,
+    pub(super) radial_emerald_grad: ID2D1RadialGradientBrush,
+    pub(super) radial_sky_grad: ID2D1RadialGradientBrush,
+    pub(super) radial_indigo_grad: ID2D1RadialGradientBrush,
+    pub(super) radial_rose_grad: ID2D1RadialGradientBrush,
+    pub(super) radial_warm_grad: ID2D1RadialGradientBrush,
+    pub(super) radial_firefly_grad: ID2D1RadialGradientBrush,
     pub(super) round_stroke: ID2D1StrokeStyle,
     pub(super) flat_stroke: ID2D1StrokeStyle,
     pub(super) geos: CachedGeometries,
@@ -308,7 +317,7 @@ impl D2DRenderer {
         p.cached_clip_geo = None;
         p.cached_contour_geo = None;
         p.cached_shadow_geos = [None, None, None];
-        unsafe {
+        let resize_res: Result<()> = unsafe {
             p.swap_chain.ResizeBuffers(
                 2,
                 w,
@@ -333,6 +342,12 @@ impl D2DRenderer {
             p.px_w = w;
             p.px_h = h;
             let _ = p.dcomp_device.Commit();
+            Ok(())
+        };
+        if let Err(err) = resize_res {
+            self.suspend();
+            self.last_device_loss = Some(Instant::now());
+            return Err(err);
         }
         Ok(())
     }
@@ -681,7 +696,11 @@ impl D2DRenderer {
 fn is_device_lost_hr(hr: i32) -> bool {
     matches!(
         hr,
-        D2DERR_RECREATE_TARGET_HR | DXGI_ERROR_DEVICE_REMOVED_HR | DXGI_ERROR_DEVICE_RESET_HR
+        D2DERR_RECREATE_TARGET_HR
+            | DXGI_ERROR_DEVICE_REMOVED_HR
+            | DXGI_ERROR_DEVICE_RESET_HR
+            | DXGI_ERROR_DRIVER_INTERNAL_ERROR_HR
+            | DXGI_ERROR_ACCESS_LOST_HR
     )
 }
 
@@ -979,6 +998,12 @@ fn create_pipeline(
         Rgba::new(16, 185, 129, 0.11),
         Rgba::new(217, 249, 157, 0.06),
     )?;
+    let radial_emerald_grad = create_radial_glow_gradient(&ctx, (16, 185, 129))?;
+    let radial_sky_grad = create_radial_glow_gradient(&ctx, (56, 189, 248))?;
+    let radial_indigo_grad = create_radial_glow_gradient(&ctx, (139, 92, 246))?;
+    let radial_rose_grad = create_radial_glow_gradient(&ctx, (244, 114, 182))?;
+    let radial_warm_grad = create_radial_glow_gradient(&ctx, (253, 186, 116))?;
+    let radial_firefly_grad = create_radial_glow_gradient(&ctx, (190, 242, 100))?;
 
     let round_stroke = unsafe {
         ID2D1Factory::CreateStrokeStyle(
@@ -1046,6 +1071,12 @@ fn create_pipeline(
         starfield_sky_light_grad,
         firefly_glow_dark_grad,
         firefly_glow_light_grad,
+        radial_emerald_grad,
+        radial_sky_grad,
+        radial_indigo_grad,
+        radial_rose_grad,
+        radial_warm_grad,
+        radial_firefly_grad,
         round_stroke,
         flat_stroke,
         geos,
@@ -1518,6 +1549,56 @@ pub(super) fn create_v_gradient(
     }
 }
 
+pub(super) fn create_radial_glow_gradient(
+    ctx: &ID2D1DeviceContext,
+    rgb: (u8, u8, u8),
+) -> Result<ID2D1RadialGradientBrush> {
+    let (r, g, b) = rgb;
+    let stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: to_d2d_color(Rgba::new(r, g, b, 1.0)),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 0.26,
+            color: to_d2d_color(Rgba::new(r, g, b, 0.64)),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 0.54,
+            color: to_d2d_color(Rgba::new(r, g, b, 0.24)),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 0.80,
+            color: to_d2d_color(Rgba::new(r, g, b, 0.05)),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: to_d2d_color(Rgba::new(r, g, b, 0.0)),
+        },
+    ];
+    unsafe {
+        let coll = ID2D1RenderTarget::CreateGradientStopCollection(
+            ctx,
+            &stops,
+            D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        )?;
+        ctx.CreateRadialGradientBrush(
+            &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                radiusX: 1.0,
+                radiusY: 1.0,
+            },
+            Some(&D2D1_BRUSH_PROPERTIES {
+                opacity: 1.0,
+                transform: Matrix3x2::identity(),
+            }),
+            &coll,
+        )
+    }
+}
+
 pub(super) fn create_h_gradient(
     ctx: &ID2D1DeviceContext,
     x0: f32,
@@ -1680,5 +1761,21 @@ pub(super) fn to_d2d_rect(r: RectF) -> D2D_RECT_F {
         top: r.y,
         right: r.right(),
         bottom: r.bottom(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_device_lost_hr_covers_access_lost_and_driver_internal_error() {
+        assert!(is_device_lost_hr(D2DERR_RECREATE_TARGET_HR));
+        assert!(is_device_lost_hr(DXGI_ERROR_DEVICE_REMOVED_HR));
+        assert!(is_device_lost_hr(DXGI_ERROR_DEVICE_RESET_HR));
+        assert!(is_device_lost_hr(DXGI_ERROR_DRIVER_INTERNAL_ERROR_HR));
+        assert!(is_device_lost_hr(DXGI_ERROR_ACCESS_LOST_HR));
+        assert!(!is_device_lost_hr(0));
+        assert!(!is_device_lost_hr(0x087A_0001u32 as i32)); // DXGI_STATUS_OCCLUDED
     }
 }

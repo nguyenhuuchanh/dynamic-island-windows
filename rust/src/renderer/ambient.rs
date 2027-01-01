@@ -3,7 +3,9 @@ use std::f32::consts::{PI, TAU};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F,
 };
-use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext, ID2D1SolidColorBrush, D2D1_ELLIPSE};
+use windows::Win32::Graphics::Direct2D::{
+    ID2D1DeviceContext, ID2D1RadialGradientBrush, ID2D1SolidColorBrush, D2D1_ELLIPSE,
+};
 
 use crate::state::{AmbientTheme, IslandAppState, RectF, Rgba};
 
@@ -299,44 +301,40 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
             if !is_compact {
                 draw_twinkle_stars(ctx, brush, pill, t, is_light);
             }
-            // Liquid-glass atmospheric aurora mesh orbs (0 per-frame geometry allocs!)
-            let (c_em, c_sky, c_vio, c_teal) = if is_light {
-                (
-                    Rgba::new(16, 185, 129, 0.16),
-                    Rgba::new(56, 189, 248, 0.15),
-                    Rgba::new(139, 92, 246, 0.13),
-                    Rgba::new(45, 212, 191, 0.12),
-                )
-            } else {
-                (
-                    Rgba::new(16, 185, 129, 0.22),
-                    Rgba::new(56, 189, 248, 0.20),
-                    Rgba::new(139, 92, 246, 0.18),
-                    Rgba::new(45, 212, 191, 0.16),
-                )
-            };
-            let plumes: [(f32, f32, f32, f32, f32, f32, Rgba); 4] = [
-                (0.20, 0.42, 0.34, 0.56, 0.26, 0.0, c_em),
-                (0.46, 0.34, 0.36, 0.58, 0.21, 1.8, c_sky),
-                (0.74, 0.44, 0.34, 0.54, 0.24, 3.4, c_vio),
-                (0.60, 0.62, 0.30, 0.46, 0.19, 4.9, c_teal),
-            ];
-            for (u0, v0, rx_r, ry_r, spd, ph, col) in plumes {
-                let dx = (t * spd + ph).sin() * pill.w * 0.07;
-                let dy = (t * spd * 0.7 + ph).cos() * pill.h * 0.08;
-                let pulse = 0.78 + 0.22 * (t * 0.48 + ph).sin();
-                draw_soft_orb(
-                    ctx,
-                    brush,
-                    pill.x + pill.w * u0 + dx,
-                    pill.y + pill.h * v0 + dy,
-                    pill.w * rx_r,
-                    pill.h * ry_r,
-                    col.mul_alpha(pulse),
-                );
-            }
+            // Continuous Direct2D radial aurora glow (0 stepped concentric rings, 0 per-frame allocs)
+            let base_op = if is_light { 0.14 } else { 0.16 };
+            let p0 = 0.82 + 0.18 * (t * 0.45).sin();
+            let p1 = 0.82 + 0.18 * (t * 0.40 + 1.9).sin();
+            let p2 = 0.82 + 0.18 * (t * 0.42 + 3.6).sin();
+            draw_radial_glow(
+                ctx,
+                &pipe.radial_emerald_grad,
+                pill.x + pill.w * 0.22 + (t * 0.22).sin() * pill.w * 0.06,
+                pill.y + pill.h * 0.40,
+                pill.w * 0.38,
+                pill.h * 0.58,
+                base_op * p0,
+            );
+            draw_radial_glow(
+                ctx,
+                &pipe.radial_sky_grad,
+                pill.x + pill.w * 0.50 + (t * 0.18 + 1.4).cos() * pill.w * 0.06,
+                pill.y + pill.h * 0.34,
+                pill.w * 0.40,
+                pill.h * 0.58,
+                base_op * 0.90 * p1,
+            );
+            draw_radial_glow(
+                ctx,
+                &pipe.radial_indigo_grad,
+                pill.x + pill.w * 0.78 - (t * 0.20 + 2.8).sin() * pill.w * 0.06,
+                pill.y + pill.h * 0.46,
+                pill.w * 0.38,
+                pill.h * 0.56,
+                base_op * 0.88 * p2,
+            );
 
-            // 3 silky flowing aurora ribbons (softened opacity, subtle lower crest fold)
+            // 3 silky flowing aurora ribbons
             let amp_scale = if is_compact { 0.45 } else { 1.0 };
             let curtains = [
                 (0.26f32, 10.0 * amp_scale, 1.05, 0.42, 0.0, 0.11f32, 0.36f32),
@@ -399,32 +397,15 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
                 });
                 ctx.FillRectangle(&to_d2d_rect(wash_rect), mist);
             }
-            // Soft winter frost mesh orbs
-            draw_soft_orb(
+            // Subtle continuous frost glow (zero concentric oval steps)
+            draw_radial_glow(
                 ctx,
-                brush,
-                pill.x + pill.w * 0.24 + (t * 0.16).sin() * pill.w * 0.04,
-                pill.y + pill.h * 0.30,
-                pill.w * 0.36,
-                pill.h * 0.48,
-                if is_light {
-                    Rgba::new(125, 211, 252, 0.18)
-                } else {
-                    Rgba::new(125, 211, 252, 0.13)
-                },
-            );
-            draw_soft_orb(
-                ctx,
-                brush,
-                pill.x + pill.w * 0.78 - (t * 0.14).cos() * pill.w * 0.04,
-                pill.y + pill.h * 0.44,
-                pill.w * 0.34,
-                pill.h * 0.46,
-                if is_light {
-                    Rgba::new(199, 210, 254, 0.16)
-                } else {
-                    Rgba::new(199, 210, 254, 0.11)
-                },
+                &pipe.radial_sky_grad,
+                pill.x + pill.w * 0.30 + (t * 0.14).sin() * pill.w * 0.04,
+                pill.y + pill.h * 0.28,
+                pill.w * 0.42,
+                pill.h * 0.52,
+                if is_light { 0.11 } else { 0.09 },
             );
 
             // Subtle velvety snow drift horizon (lower & calmer)
@@ -459,57 +440,45 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
                 }
             }
 
+            // Delicate 6-branched vector snowflakes at 3 depth tiers (zero solid white circle dots!)
             let gust = (t * 0.56).sin() * 0.028;
-            let count = if is_compact { 12 } else { 20 };
+            let count = if is_compact { 7 } else { 14 };
             for (i, p) in state.ambient.particles.iter().take(count).enumerate() {
                 let u = (p.u + gust * (0.4 + p.v)).rem_euclid(1.0);
                 let cx = pill.x + u * pill.w;
                 let cy = pill.y + p.v * pill.h;
-                let shimmer = 0.72 + 0.28 * (t * 2.0 + p.phase).sin();
-                unsafe {
-                    if i % 3 == 0 {
-                        let r = p.size * if is_compact { 0.45 } else { 0.90 };
-                        let col = if is_light {
-                            Rgba::new(14, 165, 233, p.opacity * 0.40 * shimmer)
-                        } else {
-                            Rgba::new(224, 242, 254, p.opacity * 0.48 * shimmer)
-                        };
-                        draw_soft_orb(ctx, brush, cx, cy, r * 2.1, r * 2.1, col);
-                    } else if !is_compact && i % 5 == 1 {
-                        let s = p.size * 1.42;
-                        let prev = get_transform(ctx);
-                        ctx.SetTransform(&make_xform(cx, cy, s, s, p.rot_deg));
-                        set_col(brush, Rgba::new(125, 211, 252, p.opacity * 0.24 * shimmer));
-                        ctx.DrawGeometry(&pipe.geos.snowflake, brush, 0.27, Some(&pipe.round_stroke));
-                        set_col(
-                            brush,
-                            if is_light {
-                                Rgba::new(2, 132, 199, p.opacity * 0.68)
-                            } else {
-                                Rgba::new(248, 250, 252, p.opacity * 0.86 * shimmer)
-                            },
-                        );
-                        ctx.DrawGeometry(&pipe.geos.snowflake, brush, 0.12, Some(&pipe.round_stroke));
-                        ctx.SetTransform(&prev);
-                    } else {
-                        let r = p.size * if is_compact { 0.30 } else { 0.40 };
-                        set_col(
-                            brush,
-                            if is_light {
-                                Rgba::new(14, 165, 233, p.opacity * 0.52)
-                            } else {
-                                Rgba::new(255, 255, 255, p.opacity * 0.86 * shimmer)
-                            },
-                        );
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: cx, y: cy },
-                                radiusX: r,
-                                radiusY: r,
-                            },
-                            brush,
-                        );
+                let shimmer = 0.78 + 0.22 * (t * 1.8 + p.phase).sin();
+                let tier = i % 3;
+                let (scale, alpha_mul) = if is_compact {
+                    (0.50 + (tier as f32) * 0.14 + p.size * 0.08, 0.34)
+                } else {
+                    match tier {
+                        0 => (0.64 + p.size * 0.12, 0.28),
+                        1 => (0.94 + p.size * 0.18, 0.42),
+                        _ => (1.28 + p.size * 0.24, 0.54),
                     }
+                };
+                let core_alpha = (p.opacity * alpha_mul * shimmer).min(0.56);
+                unsafe {
+                    let prev = get_transform(ctx);
+                    ctx.SetTransform(&make_xform(cx, cy, scale, scale, p.rot_deg));
+                    if tier >= 1 && !is_compact {
+                        set_col(
+                            brush,
+                            Rgba::new(125, 211, 252, (core_alpha * 0.32).min(0.18)),
+                        );
+                        ctx.DrawGeometry(&pipe.geos.snowflake, brush, 0.24, Some(&pipe.round_stroke));
+                    }
+                    set_col(
+                        brush,
+                        if is_light {
+                            Rgba::new(2, 132, 199, core_alpha * 0.88)
+                        } else {
+                            Rgba::new(241, 245, 249, core_alpha)
+                        },
+                    );
+                    ctx.DrawGeometry(&pipe.geos.snowflake, brush, 0.115, Some(&pipe.round_stroke));
+                    ctx.SetTransform(&prev);
                 }
             }
         }
@@ -521,61 +490,37 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
                 ctx.FillRectangle(&to_d2d_rect(wash_rect), &pipe.sakura_wash_grad);
                 pipe.sakura_wash_grad.SetOpacity(1.0);
             }
-            // Dreamy blush-pink + lavender liquid-glass mesh orbs
-            draw_soft_orb(
+            // Smooth continuous blush + lavender wash (zero stepped rings, zero round dots)
+            draw_radial_glow(
                 ctx,
-                brush,
-                pill.x + pill.w * 0.22 + (t * 0.18).sin() * pill.w * 0.05,
-                pill.y + pill.h * 0.32,
+                &pipe.radial_rose_grad,
+                pill.x + pill.w * 0.24 + (t * 0.16).sin() * pill.w * 0.05,
+                pill.y + pill.h * 0.34,
+                pill.w * 0.42,
+                pill.h * 0.56,
+                if is_light { 0.15 } else { 0.12 },
+            );
+            draw_radial_glow(
+                ctx,
+                &pipe.radial_indigo_grad,
+                pill.x + pill.w * 0.78 - (t * 0.14).cos() * pill.w * 0.05,
+                pill.y + pill.h * 0.62,
                 pill.w * 0.38,
                 pill.h * 0.52,
-                if is_light { Rgba::new(249, 168, 212, 0.24) } else { Rgba::new(244, 114, 182, 0.18) },
-            );
-            draw_soft_orb(
-                ctx,
-                brush,
-                pill.x + pill.w * 0.78 - (t * 0.15).cos() * pill.w * 0.05,
-                pill.y + pill.h * 0.62,
-                pill.w * 0.36,
-                pill.h * 0.50,
-                if is_light { Rgba::new(196, 181, 253, 0.22) } else { Rgba::new(196, 181, 253, 0.15) },
-            );
-            draw_soft_orb(
-                ctx,
-                brush,
-                pill.x + pill.w * 0.52,
-                pill.y + pill.h * 0.18 + (t * 0.22).sin() * pill.h * 0.06,
-                pill.w * 0.28,
-                pill.h * 0.38,
-                if is_light { Rgba::new(255, 228, 230, 0.26) } else { Rgba::new(251, 207, 232, 0.11) },
+                if is_light { 0.11 } else { 0.09 },
             );
 
-            let count = if is_compact { 9 } else { 16 };
+            let count = if is_compact { 8 } else { 14 };
             for (i, p) in state.ambient.particles.iter().take(count).enumerate() {
                 let cx = pill.x + p.u * pill.w;
                 let cy = pill.y + p.v * pill.h;
-                if i % 4 == 3 {
-                    // Calm soft pink/ivory bokeh dust
-                    let pulse = 0.55 + 0.45 * (t * 1.4 + p.phase).sin();
-                    let r = p.size * if is_compact { 0.85 } else { 1.45 };
-                    draw_soft_orb(
-                        ctx,
-                        brush,
-                        cx,
-                        cy,
-                        r * 2.0,
-                        r * 2.0,
-                        Rgba::new(251, 207, 232, p.opacity * 0.32 * pulse),
-                    );
-                    continue;
-                }
                 let flutter = 0.54 + 0.46 * (t * 1.9 + p.phase).cos().abs();
-                let is_blossom = !is_compact && i % 6 == 0;
-                let s = p.size * if is_compact { 0.72 } else { 1.12 } * if is_blossom { 1.22 } else { 1.0 };
+                let is_blossom = !is_compact && i % 5 == 0;
+                let s = p.size * if is_compact { 0.70 } else { 1.08 } * if is_blossom { 1.18 } else { 1.0 };
                 let col = match p.variant {
-                    0 => Rgba::new(244, 114, 182, p.opacity * if is_light { 0.70 } else { 0.80 }),
-                    1 => Rgba::new(251, 207, 232, p.opacity * 0.82),
-                    _ => Rgba::new(236, 72, 153, p.opacity * if is_light { 0.64 } else { 0.72 }),
+                    0 => Rgba::new(244, 114, 182, p.opacity * if is_light { 0.66 } else { 0.74 }),
+                    1 => Rgba::new(251, 207, 232, p.opacity * 0.76),
+                    _ => Rgba::new(236, 72, 153, p.opacity * if is_light { 0.60 } else { 0.68 }),
                 };
                 unsafe {
                     let prev = get_transform(ctx);
@@ -584,19 +529,19 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
                     if is_blossom {
                         set_col(brush, col);
                         ctx.FillGeometry(&pipe.geos.sakura_blossom, brush, None);
-                        set_col(brush, Rgba::new(253, 224, 71, p.opacity * 0.90));
+                        set_col(brush, Rgba::new(253, 224, 71, p.opacity * 0.82));
                         ctx.FillEllipse(
                             &D2D1_ELLIPSE {
                                 point: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                                radiusX: 0.21,
-                                radiusY: 0.21,
+                                radiusX: 0.20,
+                                radiusY: 0.20,
                             },
                             brush,
                         );
                     } else {
                         set_col(brush, col);
                         ctx.FillGeometry(&pipe.geos.sakura_petal, brush, None);
-                        set_col(brush, Rgba::new(255, 255, 255, p.opacity * 0.34));
+                        set_col(brush, Rgba::new(255, 255, 255, p.opacity * 0.30));
                         ctx.FillGeometry(&pipe.geos.sakura_inner, brush, None);
                     }
                     ctx.SetTransform(&prev);
@@ -607,86 +552,59 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
             unsafe {
                 pipe.autumn_wash_grad.SetStartPoint(D2D_POINT_2F { x: wash_rect.x, y: 0.0 });
                 pipe.autumn_wash_grad.SetEndPoint(D2D_POINT_2F { x: wash_rect.x + wash_rect.w * 0.85, y: 0.0 });
-                pipe.autumn_wash_grad.SetOpacity(0.75);
+                pipe.autumn_wash_grad.SetOpacity(0.72);
                 ctx.FillRectangle(&to_d2d_rect(wash_rect), &pipe.autumn_wash_grad);
                 pipe.autumn_wash_grad.SetOpacity(1.0);
             }
-            // Warm sunset amber + terracotta + soft rose mesh orbs (no clunky wind curves!)
-            draw_soft_orb(
+            // Smooth continuous warm amber + sunset rose wash (zero concentric rings, zero round dots)
+            draw_radial_glow(
                 ctx,
-                brush,
-                pill.x + pill.w * 0.22 + (t * 0.16).sin() * pill.w * 0.05,
+                &pipe.radial_warm_grad,
+                pill.x + pill.w * 0.24 + (t * 0.15).sin() * pill.w * 0.05,
                 pill.y + pill.h * 0.34,
-                pill.w * 0.38,
-                pill.h * 0.52,
-                if is_light { Rgba::new(253, 186, 116, 0.24) } else { Rgba::new(245, 158, 11, 0.18) },
+                pill.w * 0.42,
+                pill.h * 0.56,
+                if is_light { 0.16 } else { 0.13 },
             );
-            draw_soft_orb(
+            draw_radial_glow(
                 ctx,
-                brush,
-                pill.x + pill.w * 0.78 - (t * 0.14).cos() * pill.w * 0.05,
-                pill.y + pill.h * 0.62,
+                &pipe.radial_rose_grad,
+                pill.x + pill.w * 0.76 - (t * 0.13).cos() * pill.w * 0.05,
+                pill.y + pill.h * 0.60,
                 pill.w * 0.36,
                 pill.h * 0.48,
-                if is_light { Rgba::new(251, 146, 60, 0.18) } else { Rgba::new(234, 88, 12, 0.15) },
-            );
-            draw_soft_orb(
-                ctx,
-                brush,
-                pill.x + pill.w * 0.56,
-                pill.y + pill.h * 0.24,
-                pill.w * 0.30,
-                pill.h * 0.42,
-                if is_light { Rgba::new(253, 230, 138, 0.22) } else { Rgba::new(244, 114, 182, 0.10) },
+                if is_light { 0.09 } else { 0.08 },
             );
 
-            let count = if is_compact { 9 } else { 15 };
+            let count = if is_compact { 7 } else { 13 };
             for (i, p) in state.ambient.particles.iter().take(count).enumerate() {
                 let cx = pill.x + p.u * pill.w;
                 let cy = pill.y + p.v * pill.h;
-                if i % 4 == 3 {
-                    let pulse = 0.48 + 0.52 * (t * 1.5 + p.phase).sin();
-                    let r = p.size * if is_compact { 0.85 } else { 1.4 };
-                    draw_soft_orb(
-                        ctx,
-                        brush,
-                        cx,
-                        cy,
-                        r * 2.0,
-                        r * 2.0,
-                        if is_light {
-                            Rgba::new(245, 158, 11, p.opacity * 0.26 * pulse)
-                        } else {
-                            Rgba::new(254, 240, 138, p.opacity * 0.28 * pulse)
-                        },
-                    );
-                    continue;
-                }
                 let sx_f = 0.68 + 0.32 * (t * 1.35 + p.phase).cos();
                 let sy_f = 0.48 + 0.52 * (t * 1.9 + p.phase + 0.8).sin().abs();
-                let s = p.size * if is_compact { 0.88 } else { 1.50 };
+                let s = p.size * if is_compact { 0.86 } else { 1.44 };
                 unsafe {
                     let prev = get_transform(ctx);
                     ctx.SetTransform(&make_xform(cx, cy, s * sx_f, s * sy_f, p.rot_deg));
                     if i % 2 == 0 {
                         let col = match p.variant {
-                            0 => Rgba::new(245, 158, 11, p.opacity * 0.82),
-                            1 => Rgba::new(234, 88, 12, p.opacity * 0.78),
-                            _ => Rgba::new(217, 119, 6, p.opacity * 0.80),
+                            0 => Rgba::new(245, 158, 11, p.opacity * 0.78),
+                            1 => Rgba::new(234, 88, 12, p.opacity * 0.74),
+                            _ => Rgba::new(217, 119, 6, p.opacity * 0.76),
                         };
                         set_col(brush, col);
                         ctx.FillGeometry(&pipe.geos.maple_leaf, brush, None);
-                        set_col(brush, Rgba::new(254, 243, 199, p.opacity * 0.24));
+                        set_col(brush, Rgba::new(254, 243, 199, p.opacity * 0.22));
                         ctx.DrawGeometry(&pipe.geos.maple_leaf, brush, 0.05, Some(&pipe.round_stroke));
                     } else {
                         let leaf_col = if p.variant == 0 {
-                            if is_light { Rgba::new(245, 158, 11, p.opacity * 0.80) } else { Rgba::new(253, 224, 71, p.opacity * 0.84) }
+                            if is_light { Rgba::new(245, 158, 11, p.opacity * 0.76) } else { Rgba::new(253, 224, 71, p.opacity * 0.80) }
                         } else {
-                            Rgba::new(250, 204, 21, p.opacity * 0.80)
+                            Rgba::new(250, 204, 21, p.opacity * 0.76)
                         };
                         set_col(brush, leaf_col);
                         ctx.FillGeometry(&pipe.geos.ginkgo_leaf, brush, None);
-                        set_col(brush, Rgba::new(255, 251, 235, p.opacity * 0.28));
+                        set_col(brush, Rgba::new(255, 251, 235, p.opacity * 0.25));
                         ctx.DrawGeometry(&pipe.geos.ginkgo_leaf, brush, 0.05, Some(&pipe.round_stroke));
                     }
                     ctx.SetTransform(&prev);
@@ -694,43 +612,58 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
             }
         }
         AmbientTheme::Sunbeams => {
-            // Clean Golden-Hour Sunrise glow (pure ivory/peach/coral/rose — zero olive mud!)
+            // Smooth Golden-Hour Sunrise glow using continuous radial brushes (zero stepped rings, zero round blobs)
             unsafe {
                 pipe.sunbeam_v_grad.SetStartPoint(D2D_POINT_2F { x: 0.0, y: pill.y });
                 pipe.sunbeam_v_grad.SetEndPoint(D2D_POINT_2F { x: 0.0, y: pill.bottom() });
-                pipe.sunbeam_v_grad.SetOpacity(if is_light { 0.06 } else { 0.04 });
+                pipe.sunbeam_v_grad.SetOpacity(if is_light { 0.07 } else { 0.05 });
                 ctx.FillRectangle(&to_d2d_rect(wash_rect), &pipe.sunbeam_v_grad);
                 pipe.sunbeam_v_grad.SetOpacity(1.0);
             }
 
-            let breathe = 0.90 + 0.10 * (t * 0.55).sin();
+            let breathe = 0.92 + 0.08 * (t * 0.50).sin();
             let sun_x = pill.x + pill.w * 0.78 + (t * 0.14).sin() * pill.w * 0.04;
-            let sun_y = pill.y + pill.h * 0.24 + (t * 0.12).cos() * pill.h * 0.05;
-            if is_light {
-                draw_soft_orb(ctx, brush, sun_x, sun_y, pill.w * 0.46 * breathe, pill.h * 0.68 * breathe, Rgba::new(253, 186, 116, 0.34));
-                draw_soft_orb(ctx, brush, pill.x + pill.w * 0.20, pill.y + pill.h * 0.80, pill.w * 0.38, pill.h * 0.56, Rgba::new(251, 207, 232, 0.26));
-                draw_soft_orb(ctx, brush, sun_x, sun_y, pill.w * 0.24 * breathe, pill.h * 0.36 * breathe, Rgba::new(254, 215, 170, 0.42));
-                draw_soft_orb(ctx, brush, sun_x, sun_y, pill.w * 0.10, pill.h * 0.16, Rgba::new(255, 255, 255, 0.80));
-            } else {
-                draw_soft_orb(ctx, brush, sun_x, sun_y, pill.w * 0.48 * breathe, pill.h * 0.70 * breathe, Rgba::new(251, 113, 133, 0.20));
-                draw_soft_orb(ctx, brush, pill.x + pill.w * 0.18, pill.y + pill.h * 0.82, pill.w * 0.40, pill.h * 0.58, Rgba::new(244, 114, 182, 0.15));
-                draw_soft_orb(ctx, brush, sun_x, sun_y, pill.w * 0.26 * breathe, pill.h * 0.38 * breathe, Rgba::new(251, 146, 60, 0.26));
-                draw_soft_orb(ctx, brush, sun_x, sun_y, pill.w * 0.11, pill.h * 0.17, Rgba::new(255, 247, 237, 0.52));
-            }
+            let sun_y = pill.y + pill.h * 0.22 + (t * 0.12).cos() * pill.h * 0.04;
+            draw_radial_glow(
+                ctx,
+                &pipe.radial_warm_grad,
+                sun_x,
+                sun_y,
+                pill.w * 0.50 * breathe,
+                pill.h * 0.78 * breathe,
+                if is_light { 0.26 } else { 0.20 },
+            );
+            draw_radial_glow(
+                ctx,
+                &pipe.radial_rose_grad,
+                pill.x + pill.w * 0.22,
+                pill.y + pill.h * 0.78,
+                pill.w * 0.42,
+                pill.h * 0.60,
+                if is_light { 0.16 } else { 0.12 },
+            );
 
-            // Crisp soft ivory/peach luminous dust motes
-            let count = if is_compact { 6 } else { 11 };
+            // Delicate 4-point starburst sparkles instead of round dots
+            let count = if is_compact { 4 } else { 8 };
             for (i, p) in state.ambient.particles.iter().take(count).enumerate() {
                 let cx = pill.x + p.u * pill.w;
                 let cy = pill.y + p.v * pill.h;
-                let pulse = 0.45 + 0.55 * (t * 0.9 + p.phase).sin();
-                let r = p.size * if is_compact { 0.8 } else { 1.4 };
-                let col = if i % 2 == 0 {
-                    Rgba::new(255, 247, 237, p.opacity * 0.42 * pulse)
+                let pulse = 0.35 + 0.65 * (0.5 + 0.5 * (t * 1.1 + p.phase).sin());
+                let s = (1.4 + (i % 3) as f32 * 0.45) * if is_compact { 0.75 } else { 1.0 } * (0.8 + 0.2 * pulse);
+                let col = if is_light {
+                    Rgba::new(217, 119, 6, p.opacity * 0.34 * pulse)
+                } else if i % 2 == 0 {
+                    Rgba::new(255, 247, 237, p.opacity * 0.38 * pulse)
                 } else {
                     Rgba::new(253, 186, 116, p.opacity * 0.34 * pulse)
                 };
-                draw_soft_orb(ctx, brush, cx, cy, r * 2.1, r * 2.1, col);
+                unsafe {
+                    let prev = get_transform(ctx);
+                    ctx.SetTransform(&make_xform(cx, cy, s, s, t * 6.0 + p.phase * 20.0));
+                    set_col(brush, col);
+                    ctx.FillGeometry(&pipe.geos.starburst, brush, None);
+                    ctx.SetTransform(&prev);
+                }
             }
         }
         AmbientTheme::Starfield => {
@@ -745,56 +678,47 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
                 ctx.FillRectangle(&to_d2d_rect(wash_rect), sky);
             }
             if !is_compact {
-                // Drifting velvety indigo / cyan / lavender nebula mesh orbs
-                draw_soft_orb(
+                // Smooth continuous deep-space nebula (zero concentric oval rings)
+                draw_radial_glow(
                     ctx,
-                    brush,
+                    &pipe.radial_indigo_grad,
                     pill.x + pill.w * 0.26 + (t * 0.16).sin() * pill.w * 0.05,
                     pill.y + pill.h * 0.42,
-                    pill.w * 0.38,
-                    pill.h * 0.50,
-                    if is_light { Rgba::new(99, 102, 241, 0.14) } else { Rgba::new(139, 92, 246, 0.18) },
+                    pill.w * 0.40,
+                    pill.h * 0.54,
+                    if is_light { 0.12 } else { 0.15 },
                 );
-                draw_soft_orb(
+                draw_radial_glow(
                     ctx,
-                    brush,
+                    &pipe.radial_sky_grad,
                     pill.x + pill.w * 0.74 - (t * 0.14).cos() * pill.w * 0.05,
-                    pill.y + pill.h * 0.60,
-                    pill.w * 0.36,
-                    pill.h * 0.48,
-                    if is_light { Rgba::new(14, 165, 233, 0.13) } else { Rgba::new(56, 189, 248, 0.16) },
-                );
-                draw_soft_orb(
-                    ctx,
-                    brush,
-                    pill.x + pill.w * 0.52,
-                    pill.y + pill.h * 0.22,
-                    pill.w * 0.30,
-                    pill.h * 0.36,
-                    if is_light { Rgba::new(196, 181, 253, 0.12) } else { Rgba::new(199, 210, 254, 0.11) },
+                    pill.y + pill.h * 0.58,
+                    pill.w * 0.38,
+                    pill.h * 0.52,
+                    if is_light { 0.11 } else { 0.13 },
                 );
             }
-            let count = if is_compact { 12 } else { 22 };
+            let count = if is_compact { 10 } else { 20 };
             for (i, p) in state.ambient.particles.iter().take(count).enumerate() {
                 let cx = pill.x + p.u * pill.w;
                 let cy = pill.y + p.v * pill.h;
-                let tw = 0.26 + 0.74 * (0.5 + 0.5 * (t * (1.5 + p.variant as f32 * 0.6) + p.phase).sin());
+                let tw = 0.24 + 0.76 * (0.5 + 0.5 * (t * (1.5 + p.variant as f32 * 0.6) + p.phase).sin());
                 let sc = match p.variant {
-                    0 => if is_light { Rgba::new(79, 70, 229, p.opacity * 0.65 * tw) } else { Rgba::new(224, 242, 254, p.opacity * tw) },
-                    1 => if is_light { Rgba::new(2, 132, 199, p.opacity * 0.55 * tw) } else { Rgba::new(199, 210, 254, p.opacity * 0.92 * tw) },
-                    _ => if is_light { Rgba::new(124, 58, 237, p.opacity * 0.52 * tw) } else { Rgba::new(254, 243, 199, p.opacity * 0.88 * tw) },
+                    0 => if is_light { Rgba::new(79, 70, 229, p.opacity * 0.62 * tw) } else { Rgba::new(224, 242, 254, p.opacity * 0.90 * tw) },
+                    1 => if is_light { Rgba::new(2, 132, 199, p.opacity * 0.54 * tw) } else { Rgba::new(199, 210, 254, p.opacity * 0.84 * tw) },
+                    _ => if is_light { Rgba::new(124, 58, 237, p.opacity * 0.50 * tw) } else { Rgba::new(254, 243, 199, p.opacity * 0.82 * tw) },
                 };
                 unsafe {
-                    if !is_compact && i % 6 == 0 {
-                        let s = (2.6 + p.size * 0.55) * (0.72 + 0.28 * tw);
+                    if i % 4 == 0 {
+                        let s = (1.8 + p.size * 0.42) * if is_compact { 0.75 } else { 1.0 } * (0.75 + 0.25 * tw);
                         let prev = get_transform(ctx);
-                        ctx.SetTransform(&make_xform(cx, cy, s, s, t * 8.0 + p.phase * 25.0));
+                        ctx.SetTransform(&make_xform(cx, cy, s, s, t * 7.0 + p.phase * 25.0));
                         set_col(brush, sc);
                         ctx.FillGeometry(&pipe.geos.starburst, brush, None);
                         ctx.SetTransform(&prev);
                     } else {
-                        let r = (0.75 + p.variant as f32 * 0.40) * if is_compact { 0.85 } else { 1.0 };
-                        draw_soft_orb(ctx, brush, cx, cy, r * 2.5, r * 2.5, sc.mul_alpha(0.32));
+                        // Crisp pinpoint distant stars (<= 1.05 DIP, zero concentric halo rings)
+                        let r = (0.65 + p.variant as f32 * 0.20) * if is_compact { 0.85 } else { 1.0 };
                         set_col(brush, sc);
                         ctx.FillEllipse(
                             &D2D1_ELLIPSE {
@@ -807,14 +731,14 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
                     }
                 }
             }
-            // Sleek multi-segment tapered shooting star with glowing round head
+            // Sleek multi-segment tapered shooting star with crisp 4-point starburst glint head
             let cycle = (t * 0.24).rem_euclid(1.0);
             if cycle < 0.32 {
                 let u = cycle / 0.32;
                 let fade = (u * PI).sin();
                 let sx = pill.x + pill.w * (0.14 + u * 0.74);
                 let sy = pill.y + pill.h * (0.15 + u * 0.58);
-                let tail_x = if is_compact { 22.0 } else { 58.0 };
+                let tail_x = if is_compact { 22.0 } else { 56.0 };
                 let tail_y = tail_x * (pill.h / pill.w.max(1.0)) * 0.72;
                 let head_rgb = if is_light { (2, 132, 199) } else { (255, 255, 255) };
                 let tail_rgb = if is_light { (99, 102, 241) } else { (125, 211, 252) };
@@ -822,27 +746,22 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
                     for seg in 0..5 {
                         let f0 = seg as f32 / 5.0;
                         let f1 = (seg + 1) as f32 / 5.0;
-                        let sa = (1.0 - f0) * 0.48 * fade;
+                        let sa = (1.0 - f0) * 0.46 * fade;
                         set_col(brush, Rgba::new(tail_rgb.0, tail_rgb.1, tail_rgb.2, sa));
                         ctx.DrawLine(
                             D2D_POINT_2F { x: sx - tail_x * f0, y: sy - tail_y * f0 },
                             D2D_POINT_2F { x: sx - tail_x * f1, y: sy - tail_y * f1 },
                             brush,
-                            (if is_compact { 1.5 } else { 2.4 }) * (1.0 - f0 * 0.75),
+                            (if is_compact { 1.3 } else { 2.0 }) * (1.0 - f0 * 0.75),
                             Some(&pipe.round_stroke),
                         );
                     }
-                    let hr = if is_compact { 1.6 } else { 2.2 };
-                    draw_soft_orb(ctx, brush, sx, sy, hr * 3.4, hr * 3.4, Rgba::new(head_rgb.0, head_rgb.1, head_rgb.2, 0.55 * fade));
-                    set_col(brush, Rgba::new(head_rgb.0, head_rgb.1, head_rgb.2, 0.96 * fade));
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: sx, y: sy },
-                            radiusX: hr,
-                            radiusY: hr,
-                        },
-                        brush,
-                    );
+                    let hs = if is_compact { 2.0 } else { 2.8 };
+                    let prev = get_transform(ctx);
+                    ctx.SetTransform(&make_xform(sx, sy, hs, hs, 18.0));
+                    set_col(brush, Rgba::new(head_rgb.0, head_rgb.1, head_rgb.2, 0.90 * fade));
+                    ctx.FillGeometry(&pipe.geos.starburst, brush, None);
+                    ctx.SetTransform(&prev);
                 }
             }
         }
@@ -857,27 +776,23 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
                 glow.SetEndPoint(D2D_POINT_2F { x: 0.0, y: pill.bottom() });
                 ctx.FillRectangle(&to_d2d_rect(wash_rect), glow);
             }
-            // Subtle drifting emerald + twilight indigo mesh backdrop
-            draw_soft_orb(
+            // Smooth continuous emerald twilight mist (zero concentric rings)
+            draw_radial_glow(
                 ctx,
-                brush,
-                pill.x + pill.w * 0.28 + (t * 0.16).sin() * pill.w * 0.06,
-                pill.y + pill.h * 0.68,
-                pill.w * 0.36,
-                pill.h * 0.48,
-                if is_light { Rgba::new(163, 230, 53, 0.12) } else { Rgba::new(16, 185, 129, 0.14) },
-            );
-            draw_soft_orb(
-                ctx,
-                brush,
-                pill.x + pill.w * 0.74 - (t * 0.14).cos() * pill.w * 0.06,
-                pill.y + pill.h * 0.34,
-                pill.w * 0.34,
-                pill.h * 0.44,
-                if is_light { Rgba::new(94, 234, 212, 0.11) } else { Rgba::new(56, 189, 248, 0.10) },
+                &pipe.radial_emerald_grad,
+                pill.x + pill.w * 0.30 + (t * 0.15).sin() * pill.w * 0.06,
+                pill.y + pill.h * 0.66,
+                pill.w * 0.40,
+                pill.h * 0.52,
+                if is_light { 0.10 } else { 0.12 },
             );
 
-            let count = if is_compact { 9 } else { 15 };
+            let count = if is_compact { 6 } else { 11 };
+            let halo_grad = if is_light {
+                &pipe.radial_warm_grad
+            } else {
+                &pipe.radial_firefly_grad
+            };
             for p in state.ambient.particles.iter().take(count) {
                 let cx = pill.x + p.u * pill.w;
                 let cy = pill.y + p.v * pill.h;
@@ -885,26 +800,21 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
                 if blink < 0.06 {
                     continue;
                 }
-                let r = (if is_compact { 1.5 } else { 2.5 } + p.variant as f32 * 0.5) * (0.76 + 0.36 * blink);
-                let (halo_c, core_c) = if is_light {
-                    (
-                        Rgba::new(202, 138, 4, 0.36 * blink * p.opacity),
-                        Rgba::new(180, 83, 9, 0.88 * blink * p.opacity),
-                    )
+                let halo_r = (if is_compact { 4.2 } else { 6.6 } + p.variant as f32 * 1.1) * (0.80 + 0.30 * blink);
+                let core_r = if is_compact { 0.80 } else { 1.10 };
+                let core_c = if is_light {
+                    Rgba::new(180, 83, 9, 0.72 * blink * p.opacity)
                 } else {
-                    (
-                        Rgba::new(190, 242, 100, 0.34 * blink * p.opacity),
-                        Rgba::new(254, 249, 195, 0.98 * blink * p.opacity),
-                    )
+                    Rgba::new(254, 249, 195, 0.78 * blink * p.opacity)
                 };
-                draw_soft_orb(ctx, brush, cx, cy, r * 4.2, r * 4.2, halo_c);
+                draw_radial_glow(ctx, halo_grad, cx, cy, halo_r, halo_r, 0.28 * blink * p.opacity);
                 unsafe {
                     set_col(brush, core_c);
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F { x: cx, y: cy },
-                            radiusX: r * 0.60,
-                            radiusY: r * 0.60,
+                            radiusX: core_r,
+                            radiusY: core_r,
                         },
                         brush,
                     );
@@ -915,32 +825,34 @@ pub(super) fn draw_ambient_effects(pipe: &GpuPipeline, state: &IslandAppState, p
     }
 }
 
-/// Renders a silky feathered radial orb using 4 concentric solid ellipses (0 COM/brush allocations).
-fn draw_soft_orb(
+/// Renders a continuous per-pixel Direct2D radial glow (0 concentric rings, 0 per-frame COM allocations).
+fn draw_radial_glow(
     ctx: &ID2D1DeviceContext,
-    brush: &ID2D1SolidColorBrush,
+    grad: &ID2D1RadialGradientBrush,
     cx: f32,
     cy: f32,
     rx: f32,
     ry: f32,
-    color: Rgba,
+    opacity: f32,
 ) {
-    if color.a <= 0.004 || rx <= 0.5 || ry <= 0.5 {
+    if opacity <= 0.003 || rx <= 0.5 || ry <= 0.5 {
         return;
     }
     let pt = D2D_POINT_2F { x: cx, y: cy };
     unsafe {
-        for &(scale, weight) in &[(1.0f32, 0.16f32), (0.74, 0.24), (0.50, 0.34), (0.28, 0.46)] {
-            set_col(brush, color.mul_alpha(weight));
-            ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: pt,
-                    radiusX: rx * scale,
-                    radiusY: ry * scale,
-                },
-                brush,
-            );
-        }
+        grad.SetCenter(pt);
+        grad.SetRadiusX(rx);
+        grad.SetRadiusY(ry);
+        grad.SetOpacity(opacity.clamp(0.0, 1.0));
+        ctx.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: pt,
+                radiusX: rx,
+                radiusY: ry,
+            },
+            grad,
+        );
+        grad.SetOpacity(1.0);
     }
 }
 

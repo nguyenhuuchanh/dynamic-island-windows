@@ -1158,6 +1158,22 @@ struct FocusSearchCtx {
     found_hwnd: HWND,
 }
 
+pub fn app_names_match(source_app: &str, app_name: &str) -> bool {
+    let needle = source_app.trim().to_lowercase();
+    let cand = app_name.trim().to_lowercase();
+    if needle.is_empty() || cand.is_empty() || needle == "hệ thống" || cand == "system" {
+        return false;
+    }
+    if cand == needle {
+        return true;
+    }
+    // Avoid accidental single/two-letter substring matches across unrelated apps.
+    if needle.chars().count() < 3 || cand.chars().count() < 3 {
+        return false;
+    }
+    cand.contains(&needle) || needle.contains(&cand)
+}
+
 unsafe extern "system" fn enum_focus_app_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let ctx = &mut *(lparam.0 as *mut FocusSearchCtx);
     if !IsWindowVisible(hwnd).as_bool() || GetWindowTextLengthW(hwnd) <= 0 {
@@ -1168,8 +1184,8 @@ unsafe extern "system" fn enum_focus_app_proc(hwnd: HWND, lparam: LPARAM) -> BOO
     if pid == 0 || pid == std::process::id() {
         return BOOL(1);
     }
-    let app_name = process_friendly_name(pid).to_lowercase();
-    if app_name.contains(&ctx.needle) || ctx.needle.contains(&app_name) {
+    let app_name = process_friendly_name(pid);
+    if app_names_match(&ctx.needle, &app_name) {
         ctx.found_hwnd = hwnd;
         return BOOL(0);
     }
@@ -1299,12 +1315,13 @@ pub fn copy_files_to_clipboard_seq(hwnd: HWND, paths: &[String]) -> Option<u32> 
         let _ = GlobalUnlock(hmem);
 
         let ok = SetClipboardData(CF_HDROP.0 as u32, HANDLE(hmem.0)).is_ok();
+        let _ = CloseClipboard();
+        // Read sequence number AFTER CloseClipboard so any synthesized format bump is included.
         let seq = if ok {
             Some(GetClipboardSequenceNumber())
         } else {
             None
         };
-        let _ = CloseClipboard();
         // When SetClipboardData succeeds, clipboard owns HGLOBAL; do not free it.
         if !ok {
             let _ = windows::Win32::Foundation::GlobalFree(HGLOBAL(hmem.0));
@@ -1414,12 +1431,13 @@ pub fn write_clipboard_text_seq(hwnd: HWND, text: &str) -> Option<u32> {
         std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr, total_bytes);
         let _ = GlobalUnlock(hmem);
         let ok = SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(hmem.0)).is_ok();
+        let _ = CloseClipboard();
+        // Read sequence number AFTER CloseClipboard so any synthesized format bump is included.
         let seq = if ok {
             Some(GetClipboardSequenceNumber())
         } else {
             None
         };
-        let _ = CloseClipboard();
         if !ok {
             let _ = windows::Win32::Foundation::GlobalFree(HGLOBAL(hmem.0));
         }
@@ -1447,7 +1465,7 @@ pub fn format_app_name_from_exe(raw_path: &str) -> String {
         "code" => "VS Code".to_string(),
         "zalo" | "zalocall" => "Zalo".to_string(),
         "vlc" => "VLC".to_string(),
-        "coccoc" | "browser" => "Trình duyệt".to_string(),
+        "coccoc" | "browser" => "Cốc Cốc".to_string(),
         _ => {
             let mut chars = stem.chars();
             match chars.next() {
@@ -2326,5 +2344,18 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let missing_res = find_file_locks(std::slice::from_ref(&path_str));
         assert_eq!(missing_res[0].1, FileLockStatus::Missing);
+    }
+
+    #[test]
+    fn app_names_match_coccoc_and_blocks_short_substrings() {
+        assert_eq!(
+            format_app_name_from_exe(r"C:\Program Files\CocCoc\Browser\Application\browser.exe"),
+            "Cốc Cốc"
+        );
+        assert!(app_names_match("Cốc Cốc", "Cốc Cốc"));
+        assert!(app_names_match("Chrome", "Google Chrome"));
+        assert!(!app_names_match("a", "Spotify"));
+        assert!(!app_names_match("ap", "App 123"));
+        assert!(!app_names_match("Hệ thống", "System"));
     }
 }

@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, AtomicI16, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -61,6 +61,7 @@ pub struct WorkerSnapshot {
     pub volume_changed_externally: bool,
     pub media_generation: u64,
     pub wireless_devices: Vec<WirelessDeviceBattery>,
+    pub wireless_probe_done: bool,
     pub app_sessions: Vec<AppAudioSession>,
     pub cpu_percent: u8,
     pub ram_percent: u8,
@@ -81,6 +82,7 @@ impl Default for WorkerSnapshot {
             volume_changed_externally: false,
             media_generation: 0,
             wireless_devices: Vec::new(),
+            wireless_probe_done: false,
             app_sessions: Vec::new(),
             cpu_percent: 0,
             ram_percent: 0,
@@ -91,8 +93,12 @@ impl Default for WorkerSnapshot {
     }
 }
 
+const MEDIA_CMD_QUEUE_CAP: usize = 64;
+
 pub struct MediaWorker {
-    tx: Sender<MediaCmd>,
+    tx: SyncSender<MediaCmd>,
+    latest_sys_vol: Arc<AtomicI16>,
+    latest_app_vol: Arc<Mutex<Option<(u32, u8)>>>,
     snapshot: Arc<Mutex<WorkerSnapshot>>,
     shutdown: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -100,11 +106,15 @@ pub struct MediaWorker {
 
 impl MediaWorker {
     pub fn start(notify_hwnd: HWND, start_paused: bool) -> Self {
-        let (tx, rx) = mpsc::channel::<MediaCmd>();
+        let (tx, rx) = mpsc::sync_channel::<MediaCmd>(MEDIA_CMD_QUEUE_CAP);
+        let latest_sys_vol = Arc::new(AtomicI16::new(-1));
+        let latest_app_vol = Arc::new(Mutex::new(None));
         let snapshot = Arc::new(Mutex::new(WorkerSnapshot::default()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let snap_clone = Arc::clone(&snapshot);
         let stop_clone = Arc::clone(&shutdown);
+        let sys_vol_clone = Arc::clone(&latest_sys_vol);
+        let app_vol_clone = Arc::clone(&latest_app_vol);
         let hwnd_val = notify_hwnd.0 as isize;
 
         let handle = thread::Builder::new()
@@ -113,7 +123,15 @@ impl MediaWorker {
                 unsafe {
                     let _ = RoInitialize(RO_INIT_MULTITHREADED);
                 }
-                worker_loop(HWND(hwnd_val as *mut _), rx, snap_clone, stop_clone, start_paused);
+                worker_loop(
+                    HWND(hwnd_val as *mut _),
+                    rx,
+                    sys_vol_clone,
+                    app_vol_clone,
+                    snap_clone,
+                    stop_clone,
+                    start_paused,
+                );
                 unsafe {
                     RoUninitialize();
                 }
@@ -122,6 +140,8 @@ impl MediaWorker {
 
         Self {
             tx,
+            latest_sys_vol,
+            latest_app_vol,
             snapshot,
             shutdown,
             handle,
@@ -129,7 +149,21 @@ impl MediaWorker {
     }
 
     pub fn send(&self, cmd: MediaCmd) {
-        let _ = self.tx.send(cmd);
+        match cmd {
+            MediaCmd::SetVolume(v) => {
+                self.latest_sys_vol.store(v as i16, Ordering::Release);
+                let _ = self.tx.try_send(MediaCmd::SetVolume(v));
+            }
+            MediaCmd::SetAppVolume(pid, v) => {
+                if let Ok(mut g) = self.latest_app_vol.lock() {
+                    *g = Some((pid, v));
+                }
+                let _ = self.tx.try_send(MediaCmd::SetAppVolume(pid, v));
+            }
+            other => {
+                let _ = self.tx.try_send(other);
+            }
+        }
     }
 
     pub fn take_snapshot(&self) -> (WorkerSnapshot, bool, bool) {
@@ -148,11 +182,11 @@ impl MediaWorker {
 impl Drop for MediaWorker {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
-        let _ = self.tx.send(MediaCmd::Shutdown);
+        let _ = self.tx.try_send(MediaCmd::Shutdown);
         if let Some(h) = self.handle.take() {
             // Bounded join: await_async_op aborts within <=10ms once `shutdown` is set;
             // never hang forever on exit if a third-party media app COM server is wedged.
-            for _ in 0..45 {
+            for _ in 0..25 {
                 if h.is_finished() {
                     let _ = h.join();
                     break;
@@ -221,6 +255,8 @@ fn await_async_action(op: IAsyncAction, shutdown: &AtomicBool, max_ms: u64) -> b
 fn worker_loop(
     hwnd: HWND,
     rx: mpsc::Receiver<MediaCmd>,
+    latest_sys_vol: Arc<AtomicI16>,
+    latest_app_vol: Arc<Mutex<Option<(u32, u8)>>>,
     snapshot: Arc<Mutex<WorkerSnapshot>>,
     shutdown: Arc<AtomicBool>,
     start_paused: bool,
@@ -295,7 +331,7 @@ fn worker_loop(
                 _ => base_timeout,
             };
             if focus_tab_active {
-                let target_iv = if focus_seq <= 1 {
+                let target_iv = if focus_seq == 0 {
                     Duration::from_millis(450)
                 } else {
                     Duration::from_millis(1000)
@@ -418,6 +454,17 @@ fn worker_loop(
             break;
         }
 
+        // Prefer latest atomic slot so the final slider value is never lost even under queue saturation.
+        let pending_sys = latest_sys_vol.swap(-1, Ordering::AcqRel);
+        if pending_sys >= 0 {
+            coalesced_sys_vol = Some(pending_sys.clamp(0, 100) as u8);
+        }
+        if let Ok(mut g) = latest_app_vol.lock() {
+            if let Some(pair) = g.take() {
+                coalesced_app_vol = Some(pair);
+            }
+        }
+
         if let Some(v) = coalesced_sys_vol {
             audio.set_volume(v);
             last_vol = v;
@@ -483,18 +530,17 @@ fn worker_loop(
             stats.reset();
             let (_, ram, self_mb, _) = stats.sample_with_dt();
             top_procs.seed();
-            // Trigger first full delta sample 450ms later so Top-3 & Sparkline appear in <0.5s!
+            // Do NOT bump focus_sample_seq with a bogus 0% CPU sample; first real delta runs 450ms later.
             last_focus_poll = Instant::now();
-            focus_seq = 1;
+            focus_seq = 0;
             if let Ok(mut g) = snapshot.lock() {
                 g.ram_percent = ram;
                 g.self_ws_mb = self_mb;
-                g.focus_sample_seq = focus_seq;
             }
             notify_ui(hwnd);
         } else if focus_tab_active
             && last_focus_poll.elapsed()
-                >= if focus_seq <= 1 {
+                >= if focus_seq == 0 {
                     Duration::from_millis(450)
                 } else {
                     Duration::from_millis(1000)
@@ -503,7 +549,7 @@ fn worker_loop(
             last_focus_poll = Instant::now();
             let (cpu, ram, self_mb, sys_dt) = stats.sample_with_dt();
             let procs = top_procs.sample(sys_dt);
-            focus_seq = focus_seq.wrapping_add(1).max(2);
+            focus_seq = focus_seq.wrapping_add(1).max(1);
             if let Ok(mut g) = snapshot.lock() {
                 g.cpu_percent = cpu;
                 g.ram_percent = ram;
@@ -575,7 +621,7 @@ fn worker_loop(
             let cache_ref = Arc::clone(&wireless_cache);
             let stop_ref = Arc::clone(&shutdown);
             let hwnd_raw = hwnd.0 as isize;
-            let _ = thread::Builder::new()
+            let spawn_res = thread::Builder::new()
                 .name("di-bt-probe".to_string())
                 .spawn(move || {
                     let devices = read_wireless_batteries();
@@ -587,15 +633,25 @@ fn worker_loop(
                                 changed = true;
                             }
                         }
-                        if changed {
-                            if let Ok(mut g) = snap_ref.lock() {
+                        let mut should_notify = changed;
+                        if let Ok(mut g) = snap_ref.lock() {
+                            if !g.wireless_probe_done {
+                                g.wireless_probe_done = true;
+                                should_notify = true;
+                            }
+                            if changed {
                                 g.wireless_devices = devices;
                             }
+                        }
+                        if should_notify {
                             notify_ui(HWND(hwnd_raw as *mut _));
                         }
                     }
                     busy_flag.store(false, Ordering::Release);
                 });
+            if spawn_res.is_err() {
+                wireless_busy.store(false, Ordering::Release);
+            }
         }
 
         // Poll WASAPI per-app audio sessions ONLY when Clip tab is active or explicitly forced

@@ -730,6 +730,8 @@ pub struct PomodoroEngine {
     pub preset_label: &'static str,
     pub is_break: bool,
     pub completed_sessions: u32,
+    run_started_at: Option<Instant>,
+    run_start_remaining: u32,
 }
 
 impl PomodoroEngine {
@@ -744,6 +746,8 @@ impl PomodoroEngine {
             preset_label: label,
             is_break: mins <= 10,
             completed_sessions: 0,
+            run_started_at: None,
+            run_start_remaining: secs,
         }
     }
 
@@ -767,6 +771,8 @@ impl PomodoroEngine {
         self.total_secs = secs;
         self.remaining_secs = secs;
         self.is_running = false;
+        self.run_started_at = None;
+        self.run_start_remaining = secs;
     }
 
     pub fn adjust_minutes(&mut self, delta_mins: i32) {
@@ -777,15 +783,54 @@ impl PomodoroEngine {
     }
 
     pub fn toggle(&mut self) {
-        if self.remaining_secs == 0 {
-            self.remaining_secs = self.total_secs;
+        self.toggle_at(Instant::now());
+    }
+
+    pub fn toggle_at(&mut self, now: Instant) {
+        if self.is_running {
+            let _ = self.sync_elapsed(now);
+            self.is_running = false;
+            self.run_started_at = None;
+            self.run_start_remaining = self.remaining_secs;
+        } else {
+            if self.remaining_secs == 0 {
+                self.remaining_secs = self.total_secs;
+            }
+            self.is_running = true;
+            self.run_start_remaining = self.remaining_secs;
+            self.run_started_at = Some(now);
         }
-        self.is_running = !self.is_running;
     }
 
     pub fn reset(&mut self) {
         self.is_running = false;
         self.remaining_secs = self.total_secs;
+        self.run_started_at = None;
+        self.run_start_remaining = self.total_secs;
+    }
+
+    /// Wall-clock sync so timers stay accurate across temp-hide, sleep, or timer throttling.
+    pub fn sync_elapsed(&mut self, now: Instant) -> bool {
+        if !self.is_running {
+            return false;
+        }
+        let Some(started) = self.run_started_at else {
+            return self.tick_one_sec();
+        };
+        let elapsed = now.saturating_duration_since(started).as_secs() as u32;
+        if elapsed >= self.run_start_remaining {
+            self.remaining_secs = 0;
+            self.is_running = false;
+            self.run_started_at = None;
+            self.run_start_remaining = 0;
+            if !self.is_break {
+                self.completed_sessions = self.completed_sessions.saturating_add(1);
+            }
+            true
+        } else {
+            self.remaining_secs = self.run_start_remaining - elapsed;
+            false
+        }
     }
 
     pub fn tick_one_sec(&mut self) -> bool {
@@ -794,10 +839,14 @@ impl PomodoroEngine {
         }
         if self.remaining_secs > 1 {
             self.remaining_secs -= 1;
+            self.run_start_remaining = self.remaining_secs;
+            self.run_started_at = Some(Instant::now());
             false
         } else {
             self.remaining_secs = 0;
             self.is_running = false;
+            self.run_started_at = None;
+            self.run_start_remaining = 0;
             if !self.is_break {
                 self.completed_sessions = self.completed_sessions.saturating_add(1);
             }
@@ -2431,5 +2480,30 @@ mod tests {
             st.geometry_settled() && close_frames <= 22,
             "close morph took {close_frames} frames (> 22)"
         );
+    }
+
+    #[test]
+    fn pomodoro_sync_elapsed_handles_temp_hide_pause_and_completion() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        let mut p = PomodoroEngine::new(25, "Học 25p");
+        p.toggle_at(t0);
+        // Simulate 10s temp-hide without per-second ticks
+        assert!(!p.sync_elapsed(t0 + Duration::from_secs(10)));
+        assert_eq!(p.remaining_secs, 25 * 60 - 10);
+
+        // Pause at +15s and verify idle time does not count while paused
+        p.toggle_at(t0 + Duration::from_secs(15));
+        assert!(!p.is_running);
+        assert_eq!(p.remaining_secs, 25 * 60 - 15);
+        assert!(!p.sync_elapsed(t0 + Duration::from_secs(200)));
+        assert_eq!(p.remaining_secs, 25 * 60 - 15);
+
+        // Resume and jump past completion
+        p.toggle_at(t0 + Duration::from_secs(200));
+        assert!(p.sync_elapsed(t0 + Duration::from_secs(200 + 25 * 60)));
+        assert!(!p.is_running);
+        assert_eq!(p.remaining_secs, 0);
+        assert_eq!(p.completed_sessions, 1);
     }
 }
