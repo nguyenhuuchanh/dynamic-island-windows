@@ -143,8 +143,6 @@ pub(super) struct CachedGeometries {
     pub(super) maple_leaf: ID2D1PathGeometry,
     pub(super) ginkgo_leaf: ID2D1PathGeometry,
     pub(super) starburst: ID2D1PathGeometry,
-    #[allow(dead_code)]
-    pub(super) hex_flare: ID2D1PathGeometry,
     pub(super) tri_play: ID2D1PathGeometry,
     pub(super) tri_prev: ID2D1PathGeometry,
     pub(super) tri_next: ID2D1PathGeometry,
@@ -192,8 +190,6 @@ pub(super) struct GpuPipeline {
     pub(super) geos: CachedGeometries,
     pub(super) formats: TextFormats,
     cached_art_id: u64,
-    #[allow(dead_code)]
-    pub(super) cached_art_bmp: Option<ID2D1Bitmap1>,
     pub(super) cached_art_squircle_bmp: Option<ID2D1Bitmap1>,
     pub(super) cached_art_circle_bmp: Option<ID2D1Bitmap1>,
     cached_clip_key: [f32; 6],
@@ -365,10 +361,9 @@ impl D2DRenderer {
             return Ok(());
         };
 
-        // Sync cached album art bitmaps (raw + pre-masked squircle + pre-masked circular vinyl) only on track change
+        // Sync cached album art bitmaps (pre-masked squircle + circular vinyl) only on track change
         if let Some(ref art) = state.media.art {
             if pipe.cached_art_id != art.id {
-                pipe.cached_art_bmp = upload_art_bitmap(&pipe.ctx, art, pipe.dpi).ok();
                 pipe.cached_art_squircle_bmp =
                     upload_art_squircle_bitmap(&pipe.ctx, art, pipe.dpi).ok();
                 pipe.cached_art_circle_bmp =
@@ -376,7 +371,6 @@ impl D2DRenderer {
                 pipe.cached_art_id = art.id;
             }
         } else if pipe.cached_art_id != 0 {
-            pipe.cached_art_bmp = None;
             pipe.cached_art_squircle_bmp = None;
             pipe.cached_art_circle_bmp = None;
             pipe.cached_art_id = 0;
@@ -816,7 +810,7 @@ fn create_pipeline(
             )?;
         }
     }
-    let d3d_device = d3d_device.unwrap();
+    let d3d_device = d3d_device.ok_or_else(windows::core::Error::from_win32)?;
     let dxgi_device: IDXGIDevice = d3d_device.cast()?;
     let dxgi_factory: IDXGIFactory2 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))? };
 
@@ -1143,7 +1137,6 @@ fn create_pipeline(
         geos,
         formats,
         cached_art_id: 0,
-        cached_art_bmp: None,
         cached_art_squircle_bmp: None,
         cached_art_circle_bmp: None,
         cached_clip_key: [0.0; 6],
@@ -1215,30 +1208,6 @@ fn create_text_formats(dw: &IDWriteFactory) -> Result<TextFormats> {
         center_tab: make(11.2, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false)?,
         right_small: make(10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING, false)?,
     })
-}
-
-fn upload_art_bitmap(ctx: &ID2D1DeviceContext, art: &AlbumArtData, dpi: f32) -> Result<ID2D1Bitmap1> {
-    let props = D2D1_BITMAP_PROPERTIES1 {
-        pixelFormat: D2D1_PIXEL_FORMAT {
-            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-        },
-        dpiX: dpi,
-        dpiY: dpi,
-        bitmapOptions: Default::default(),
-        colorContext: ManuallyDrop::new(None),
-    };
-    unsafe {
-        ctx.CreateBitmap(
-            D2D_SIZE_U {
-                width: art.width,
-                height: art.height,
-            },
-            Some(art.pixels.as_ptr() as *const _),
-            art.width * 4,
-            &props,
-        )
-    }
 }
 
 /// Pre-masks album cover once per track with an anti-aliased `r = 14/62` squircle so the Music tab

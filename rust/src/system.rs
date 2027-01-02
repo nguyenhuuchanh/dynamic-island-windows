@@ -261,7 +261,7 @@ unsafe extern "system" fn drop_source_release(this: *mut c_void) -> u32 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this as *mut SimpleDropSource));
     }
-    prev - 1
+    prev.saturating_sub(1)
 }
 
 unsafe extern "system" fn drop_source_query_continue(
@@ -447,10 +447,10 @@ unsafe fn read_prop_battery(prop: &DEVPROPERTY) -> Option<u8> {
     if prop.Type == DEVPROP_TYPE_BYTE && prop.BufferSize >= 1 {
         parse_battery_percent(*(prop.Buffer as *const u8) as i32)
     } else if prop.Type == DEVPROP_TYPE_UINT32 && prop.BufferSize >= 4 {
-        let v = *(prop.Buffer as *const u32);
+        let v = std::ptr::read_unaligned(prop.Buffer as *const u32);
         if v <= 100 { Some(v as u8) } else { None }
     } else if prop.Type == DEVPROP_TYPE_INT32 && prop.BufferSize >= 4 {
-        parse_battery_percent(*(prop.Buffer as *const i32))
+        parse_battery_percent(std::ptr::read_unaligned(prop.Buffer as *const i32))
     } else {
         None
     }
@@ -958,15 +958,14 @@ impl TopProcessSampler {
                 loop {
                     let pid = pe.th32ProcessID;
                     if pid != 0 && pid != 4 {
-                        let name_end = pe
-                            .szExeFile
-                            .iter()
-                            .position(|&c| c == 0)
-                            .unwrap_or(pe.szExeFile.len());
-                        let raw_name = String::from_utf16_lossy(&pe.szExeFile[..name_end]);
-                        let app_name = format_app_name_from_exe(&raw_name);
-
                         if let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                            let name_end = pe
+                                .szExeFile
+                                .iter()
+                                .position(|&c| c == 0)
+                                .unwrap_or(pe.szExeFile.len());
+                            let raw_name = String::from_utf16_lossy(&pe.szExeFile[..name_end]);
+                            let app_name = format_app_name_from_exe(&raw_name);
                             let mut created = FILETIME::default();
                             let mut exited = FILETIME::default();
                             let mut kernel = FILETIME::default();
@@ -1262,12 +1261,16 @@ pub fn is_primary_monitor_fullscreen(self_hwnd: HWND) -> bool {
             return false;
         }
         let mut buf = [0u16; 128];
-        let len = GetClassNameW(fg, &mut buf);
-        let cls = String::from_utf16_lossy(&buf[..len.max(0) as usize]);
-        if matches!(
-            cls.as_str(),
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-        ) {
+        let len = GetClassNameW(fg, &mut buf).max(0) as usize;
+        let cls = &buf[..len.min(buf.len())];
+        let eq_ascii = |u: &[u16], s: &str| {
+            u.len() == s.len() && u.iter().zip(s.bytes()).all(|(&w, b)| w == b as u16)
+        };
+        if eq_ascii(cls, "Progman")
+            || eq_ascii(cls, "WorkerW")
+            || eq_ascii(cls, "Shell_TrayWnd")
+            || eq_ascii(cls, "Shell_SecondaryTrayWnd")
+        {
             return false;
         }
         let self_mon = MonitorFromWindow(self_hwnd, MONITOR_DEFAULTTONEAREST);

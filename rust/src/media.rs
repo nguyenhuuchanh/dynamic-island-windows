@@ -151,14 +151,23 @@ impl MediaWorker {
     pub fn send(&self, cmd: MediaCmd) {
         match cmd {
             MediaCmd::SetVolume(v) => {
-                self.latest_sys_vol.store(v as i16, Ordering::Release);
-                let _ = self.tx.try_send(MediaCmd::SetVolume(v));
+                // Coalesce slider bursts into at most 1 queue slot so critical cmds are never dropped.
+                let was_empty = self.latest_sys_vol.swap(v as i16, Ordering::AcqRel) < 0;
+                if was_empty {
+                    let _ = self.tx.try_send(MediaCmd::SetVolume(v));
+                }
             }
             MediaCmd::SetAppVolume(pid, v) => {
-                if let Ok(mut g) = self.latest_app_vol.lock() {
+                let was_empty = if let Ok(mut g) = self.latest_app_vol.lock() {
+                    let empty = g.is_none();
                     *g = Some((pid, v));
+                    empty
+                } else {
+                    false
+                };
+                if was_empty {
+                    let _ = self.tx.try_send(MediaCmd::SetAppVolume(pid, v));
                 }
-                let _ = self.tx.try_send(MediaCmd::SetAppVolume(pid, v));
             }
             other => {
                 let _ = self.tx.try_send(other);
@@ -382,11 +391,18 @@ fn worker_loop(
                         force_app_audio = true;
                     } else {
                         app_audio_refresh_at = None;
+                        if let Ok(mut g) = snapshot.lock() {
+                            g.app_sessions.clear();
+                        }
                     }
                 }
                 MediaCmd::SetFocusTabActive(active) => {
                     if active && !focus_tab_active {
                         force_focus_seed = true;
+                    } else if !active && focus_tab_active {
+                        if let Ok(mut g) = snapshot.lock() {
+                            g.top_processes.clear();
+                        }
                     }
                     focus_tab_active = active;
                 }
@@ -1201,5 +1217,31 @@ mod tests {
         assert!(!is_valid_wic_dimensions(100, 4097));
         assert!(is_valid_wic_dimensions(1, 1));
         assert!(is_valid_wic_dimensions(4096, 4096));
+    }
+
+    #[test]
+    fn volume_burst_coalesces_to_one_slot_and_preserves_control_cmds() {
+        let (tx, rx) = mpsc::sync_channel::<MediaCmd>(MEDIA_CMD_QUEUE_CAP);
+        let worker = MediaWorker {
+            tx,
+            latest_sys_vol: Arc::new(AtomicI16::new(-1)),
+            latest_app_vol: Arc::new(Mutex::new(None)),
+            snapshot: Arc::new(Mutex::new(WorkerSnapshot::default())),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            handle: None,
+        };
+        for v in 0..200u16 {
+            worker.send(MediaCmd::SetVolume((v % 101) as u8));
+            worker.send(MediaCmd::SetAppVolume(42, (v % 101) as u8));
+        }
+        worker.send(MediaCmd::SetPaused(true));
+        let mut cmds = Vec::new();
+        while let Ok(c) = rx.try_recv() {
+            cmds.push(c);
+        }
+        assert_eq!(cmds.len(), 3, "expected 1 sys vol + 1 app vol + SetPaused");
+        assert!(matches!(cmds[2], MediaCmd::SetPaused(true)));
+        assert_eq!(worker.latest_sys_vol.load(Ordering::Acquire), 98);
+        assert_eq!(*worker.latest_app_vol.lock().unwrap(), Some((42, 98)));
     }
 }

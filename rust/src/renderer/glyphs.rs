@@ -930,19 +930,6 @@ pub(super) fn build_cached_geometries(factory: &ID2D1Factory1) -> Result<CachedG
         g
     };
 
-    let hex_flare = unsafe {
-        let g = factory.CreatePathGeometry()?;
-        let s = g.Open()?;
-        s.BeginFigure(pt(1.0, 0.0), D2D1_FIGURE_BEGIN_FILLED);
-        for k in 1..6 {
-            let rad = k as f32 * PI / 3.0;
-            s.AddLine(pt(rad.cos(), rad.sin()));
-        }
-        s.EndFigure(D2D1_FIGURE_END_CLOSED);
-        s.Close()?;
-        g
-    };
-
     let make_tri = |p0: (f32, f32), p1: (f32, f32), p2: (f32, f32)| -> Result<ID2D1PathGeometry> {
         unsafe {
             let g = factory.CreatePathGeometry()?;
@@ -969,7 +956,6 @@ pub(super) fn build_cached_geometries(factory: &ID2D1Factory1) -> Result<CachedG
         maple_leaf: maple_leaf.into(),
         ginkgo_leaf: ginkgo_leaf.into(),
         starburst: starburst.into(),
-        hex_flare: hex_flare.into(),
         tri_play: make_tri((-4.0, -6.5), (7.0, 0.0), (-4.0, 6.5))?,
         tri_prev: make_tri((5.0, -5.0), (-2.6, 0.0), (5.0, 5.0))?,
         tri_next: make_tri((-5.0, -5.0), (2.6, 0.0), (-5.0, 5.0))?,

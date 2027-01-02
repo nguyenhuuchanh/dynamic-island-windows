@@ -354,7 +354,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let mut buf = vec![0u16; (len + 1) as usize];
                     let got = DragQueryFileW(hdrop, i, Some(&mut buf));
                     if got > 0 {
-                        paths.push(String::from_utf16_lossy(&buf[..got as usize]));
+                        let n = (got as usize).min(buf.len());
+                        paths.push(String::from_utf16_lossy(&buf[..n]));
                     }
                 }
             }
@@ -1291,7 +1292,8 @@ fn main() {
                     dirty = true;
                 }
                 AppEvent::DpiChanged(new_dpi) => {
-                    // Force shrink_swapchain = true so recreated DComp visual offset matches tight bounds!
+                    // Suspend old swapchain before bounds change so we don't ResizeBuffers a doomed surface.
+                    renderer.suspend();
                     let (off, sw, sh) = apply_window_bounds(
                         hwnd,
                         new_dpi,
@@ -1315,6 +1317,8 @@ fn main() {
                 AppEvent::RestTrim => {
                     rest_trim_armed = false;
                     if state.is_enabled
+                        && !state.is_fullscreen_hidden
+                        && state.temp_hide_until.is_none()
                         && state.mode == IslandMode::Compact
                         && state.geometry_settled()
                     {
@@ -2022,7 +2026,10 @@ fn main() {
                                         .spawn(move || {
                                             let scanned = find_file_locks(&paths);
                                             if let Ok(mut guard) = results_slot.lock() {
-                                                *guard = (scan_gen, scanned);
+                                                // Never let a slower older scan overwrite newer results.
+                                                if scan_gen >= guard.0 {
+                                                    *guard = (scan_gen, scanned);
+                                                }
                                             }
                                             unsafe {
                                                 let _ = PostMessageW(

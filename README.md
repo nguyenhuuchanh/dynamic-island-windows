@@ -14,7 +14,12 @@
 
 *Ảnh chụp thật từ bản Rust biên dịch trực tiếp từ mã nguồn công khai trong kho này trên nền tối sạch (chế độ dữ liệu tạm không lưu lịch sử riêng tư).*
 
-## Có gì mới ở v10.4.1
+## Có gì mới ở v10.4.2
+
+- **Tối ưu hiệu năng & an toàn (`v10.4.2`):**
+  - Gộp khóa-nhẹ (lock-free) các lệnh kéo `SetVolume`/`SetAppVolume` vào tối đa 1 ô/loại để không làm rớt `SetPaused`/`Shutdown`; xóa dữ liệu cũ `app_sessions`/`top_processes` khi rời tab tương ứng.
+  - Gỡ bitmap không dùng `cached_art_bmp` & hình thừa `hex_flare`, thay `d3d_device.unwrap()` bằng trả lỗi an toàn, chống kết quả quét khóa cũ đè mới, chặn `RestTrim` vẽ khi ẩn, gọi `suspend()` trước khi đổi DPI, giới hạn lát `WM_DROPFILES`, tối ưu `TopProcessSampler` (`OpenProcess` trước khi giải mã tên) & `is_primary_monitor_fullscreen` không cấp phát `String`, dùng `read_unaligned` và `saturating_sub`.
+  - **Kiểm thử & build:** `cargo test --offline` đạt `64 passed; 0 failed`, `cargo build --release --offline` đạt `0 warnings, 0 errors`, quét đường dẫn cá nhân `0/0`.
 
 - **Tính năng mới (`v10.4.0`):**
   - **Ánh sáng lan từ ảnh bìa nhạc (Ambient Glow)** + chuyển màu nhấn mượt theo bài hát.
@@ -29,7 +34,7 @@
 
 ## Tải nhanh (Release)
 
-1. Tải **`dynamic-island-windows-v10.4.1-win-x64.zip`** tại mục **Releases** và giải nén.
+1. Tải **`dynamic-island-windows-v10.4.2-win-x64.zip`** tại mục **Releases** và giải nén.
 2. Chạy trực tiếp **`dynamic-island-rs.exe`** *(chạy độc lập, không cần cài thêm Rust hay .NET)*.
    - Phím tắt: `Ctrl+Shift+Space` (mở rộng/thu gọn), `Ctrl+Shift+D` (bật/tắt chế độ nghỉ 0% CPU).
    - *Lưu ý:* tệp `.exe` chưa ký chứng chỉ số thương mại nên Windows SmartScreen có thể hiện cảnh báo xanh — bấm **More info → Run anyway** hoặc tự biên dịch từ mã nguồn bên dưới.
