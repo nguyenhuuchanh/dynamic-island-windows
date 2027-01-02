@@ -12,25 +12,24 @@
 
 ![Tab Tập trung với đồng hồ Pomodoro, theo dõi CPU/RAM và nút chế độ tiết kiệm](docs/images/island-expanded-focus.png)
 
-*Ảnh chụp thật từ bản Rust `v10.3.6` biên dịch trực tiếp từ mã nguồn công khai trong kho này trên nền tối sạch (chế độ dữ liệu tạm không lưu lịch sử riêng tư).*
+*Ảnh chụp thật từ bản Rust biên dịch trực tiếp từ mã nguồn công khai trong kho này trên nền tối sạch (chế độ dữ liệu tạm không lưu lịch sử riêng tư).*
 
-## Có gì mới ở v10.3.6
+## Có gì mới ở v10.4.1
 
-- **Cải thiện hình ảnh (`v10.3.5`):** bỏ vòng bầu dục bậc thang `draw_soft_orb()` và đốm tròn trắng thô; thêm 6 gradient tròn mượt (`ID2D1RadialGradientBrush`) và tinh thể tuyết 6 cánh mảnh; giữ nguyên hiệu ứng mây trôi `CloudWaves`.
-- **Sửa 12 lỗi logic & độ ổn định (`v10.3.6`):**
-  - Sửa lỗi gộp bit (`Some(32 | 5 | 33)`) khiến cơ chế thử lại khi tệp cài đặt bị khóa không chạy; bổ sung sao lưu `.bak` an toàn khi ghi nguyên tử (`ReplaceFileW`) để tránh mất `settings.conf` / `shelf.txt` ở mã lỗi `1175–1177`.
-  - Tự khôi phục đường ống đồ họa khi `resize_surface()` lỗi; nhận diện thêm `DXGI_ERROR_ACCESS_LOST` và `DXGI_ERROR_DRIVER_INTERNAL_ERROR`.
-  - Đọc số thứ tự clipboard **sau** `CloseClipboard()` để tránh tự ghi lặp khi sao chép lại từ tab `Clip` / `Khay`.
-  - Chặn báo nhầm HUD pin chuột/phím Bluetooth lúc mới khởi động và reset cờ bận nếu luồng dò Bluetooth lỗi.
-  - Khóa thanh trượt âm lượng hệ thống và từng ứng dụng theo `pid` khi đang kéo (không giật/nhảy nhầm app).
-  - Đồng hồ Pomodoro đếm theo thời gian thực (`Instant`) nên không đứng im khi bật **Tạm ẩn 10 giây**; tự hiện lại khi hết giờ.
-  - Giới hạn hàng đợi lệnh nền (`sync_channel(64)`) kèm ô nhớ giữ mức âm lượng cuối; bỏ mẫu `0%` giả trên biểu đồ CPU khi mới mở tab `Tập trung`.
-  - Chặn mở chồng luồng **Quét khóa** (`RestartManager`); đồng bộ tên `Cốc Cốc`, siết so khớp tên cửa sổ (`>= 3` ký tự); tự khôi phục icon khay khi `explorer.exe` khởi động lại (`TaskbarCreated`); đồng bộ lệnh menu `Mở rộng` khi đang ẩn.
-- **Kiểm thử & build:** `50 passed; 0 failed`, `cargo build --release` đạt `0 warnings, 0 errors`.
+- **Tính năng mới (`v10.4.0`):**
+  - **Ánh sáng lan từ ảnh bìa nhạc (Ambient Glow)** + chuyển màu nhấn mượt theo bài hát.
+  - **Thanh báo nhanh (Quick HUD):** Âm lượng, Độ sáng màn hình (`\\.\LCD`) và bật/tắt **CapsLock** (có mục bật/tắt trong khay hệ thống).
+  - **Kéo thả tệp ra ngoài (OLE Drag-Out)** từ Ngăn tệp (File Shelf) thẳng sang Explorer / Zalo / ứng dụng khác.
+  - **Chuyển tab trượt ngang mượt** + tự chọn tab thông minh (đang phát nhạc mở tab Nhạc, đang chạy Pomodoro mở tab Tập trung).
+- **Gia cố bảo mật & an toàn (`v10.4.1`):**
+  - Chặn đường dẫn mạng UNC (`\\...`, `//...`, `\\?\UNC\...`) tránh rò rỉ xác thực SMB và treo giao diện; cắt đuôi NTFS ADS (`:stream`), dấu `.`/khoảng trắng cuối và mở rộng danh sách chặn tệp thực thi nguy hiểm (`.url`, `.cpl`, `.chm`, `.jar`, `.py`, `.scf`, `.sct`, `.iso`, `.docm`/`.xlsm`/`.pptm`...); giới hạn `WM_DROPFILES` tối đa 32 tệp.
+  - Xử lý riêng `WM_CLOSE`, khóa bảo vệ vòng lặp kéo thả/menu (`in_modal_loop`, trần hàng đợi 256), kiểm tra `ole_init_ok`, giới hạn đọc `settings.conf` `≤ 64 KB`, giới hạn ảnh WIC `≤ 4096px`, chống `NaN` lò xo và dọn `.tmp` khi ghi lỗi.
+  - Bản phát hành đã biên dịch với `--remap-path-prefix` — **0 đường dẫn tài khoản cá nhân** bên trong `.exe`.
+- **Kiểm thử & build:** `cargo test --offline` đạt `63 passed; 0 failed`, `cargo build --release --offline` đạt `0 warnings, 0 errors`.
 
 ## Tải nhanh (Release)
 
-1. Tải **`dynamic-island-windows-v10.3.6-win-x64.zip`** tại mục **Releases** và giải nén.
+1. Tải **`dynamic-island-windows-v10.4.1-win-x64.zip`** tại mục **Releases** và giải nén.
 2. Chạy trực tiếp **`dynamic-island-rs.exe`** *(chạy độc lập, không cần cài thêm Rust hay .NET)*.
    - Phím tắt: `Ctrl+Shift+Space` (mở rộng/thu gọn), `Ctrl+Shift+D` (bật/tắt chế độ nghỉ 0% CPU).
    - *Lưu ý:* tệp `.exe` chưa ký chứng chỉ số thương mại nên Windows SmartScreen có thể hiện cảnh báo xanh — bấm **More info → Run anyway** hoặc tự biên dịch từ mã nguồn bên dưới.

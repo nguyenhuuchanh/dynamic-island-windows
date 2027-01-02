@@ -16,10 +16,10 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, RemoveClipboardFormatListener,
 };
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, CreateWaitableTimerExW, OpenEventW, SetEvent, SetWaitableTimer,
@@ -40,10 +40,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, HTCLIENT,
     HTTRANSPARENT, IDC_ARROW, MSG, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_HOTKEY, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -58,14 +58,14 @@ use state::{
 };
 use system::{
     clipboard_sequence_number, copy_files_to_clipboard_seq, find_file_locks,
-    focus_app_window_by_name, format_local_clock, harden_dll_search_path,
+    focus_app_window_by_name, format_local_clock, harden_dll_search_path, is_caps_lock_on,
     is_dangerous_executable_path, is_primary_monitor_fullscreen, launch_screen_snip,
     monitor_dock_metrics, open_path_shell, play_gentle_chime, read_battery,
-    read_clipboard_text_if_safe, reveal_in_explorer, set_keep_awake, trim_working_set,
-    write_clipboard_text_seq, TrayIcon, CMD_AUTO_FS, CMD_BORDER_BASE, CMD_ECO_IDLE, CMD_EXIT,
-    CMD_EXPAND, CMD_GPU_HW, CMD_HIDE_10S, CMD_HOVER, CMD_KEEP_AWAKE, CMD_POWER, CMD_SHORTCUT,
-    CMD_SKIN_BASE, CMD_SNAP_CENTER, CMD_SNAP_LEFT, CMD_SNAP_RIGHT, CMD_STARTUP, CMD_THEME_BASE,
-    WM_TRAYICON,
+    read_clipboard_text_if_safe, read_display_brightness, reveal_in_explorer, set_keep_awake,
+    start_file_drag_out, trim_working_set, write_clipboard_text_seq, TrayIcon, CMD_AUTO_FS,
+    CMD_BORDER_BASE, CMD_ECO_IDLE, CMD_EXIT, CMD_EXPAND, CMD_GPU_HW, CMD_HIDE_10S, CMD_HOVER,
+    CMD_KEEP_AWAKE, CMD_POWER, CMD_SHORTCUT, CMD_SKIN_BASE, CMD_SNAP_CENTER, CMD_SNAP_LEFT,
+    CMD_SNAP_RIGHT, CMD_STARTUP, CMD_THEME_BASE, IDM_QUICK_HUD, IDM_SMART_TAB, WM_TRAYICON,
 };
 
 const HOTKEY_EXPAND_ID: i32 = 0x5249;
@@ -114,6 +114,8 @@ enum AppEvent {
     Quit,
 }
 
+const MAX_BRIDGE_EVENTS: usize = 256;
+
 struct WindowBridge {
     events: RefCell<Vec<AppEvent>>,
     pill_rect_dip: Cell<RectF>,
@@ -121,9 +123,25 @@ struct WindowBridge {
     crop_left_px: Cell<i32>,
     tracking_mouse_leave: Cell<bool>,
     releasing_capture: Cell<bool>,
+    in_modal_loop: Cell<bool>,
     rbutton_down: Cell<bool>,
     last_tray_click: Cell<Option<Instant>>,
     taskbar_created_msg: Cell<u32>,
+}
+
+struct ModalLoopGuard<'a>(&'a Cell<bool>);
+
+impl<'a> ModalLoopGuard<'a> {
+    fn enter(flag: &'a Cell<bool>) -> Self {
+        flag.set(true);
+        Self(flag)
+    }
+}
+
+impl Drop for ModalLoopGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 impl WindowBridge {
@@ -135,6 +153,7 @@ impl WindowBridge {
             crop_left_px: Cell::new(0),
             tracking_mouse_leave: Cell::new(false),
             releasing_capture: Cell::new(false),
+            in_modal_loop: Cell::new(false),
             rbutton_down: Cell::new(false),
             last_tray_click: Cell::new(None),
             taskbar_created_msg: Cell::new(taskbar_created_msg),
@@ -142,7 +161,33 @@ impl WindowBridge {
     }
 
     fn push(&self, ev: AppEvent) {
-        self.events.borrow_mut().push(ev);
+        if self.in_modal_loop.get()
+            && matches!(
+                ev,
+                AppEvent::LeftDown(_, _)
+                    | AppEvent::MouseMove(_, _, _)
+                    | AppEvent::MouseLeave
+                    | AppEvent::LeftUp(_, _, _)
+                    | AppEvent::RightUp(_, _, _)
+                    | AppEvent::MiddleClick(_, _)
+                    | AppEvent::Wheel(_, _, _, _)
+                    | AppEvent::KeyDown(_)
+                    | AppEvent::DropFiles(_)
+                    | AppEvent::TrayLeftClick
+                    | AppEvent::ShowContextMenu
+            )
+        {
+            return;
+        }
+        let mut q = self.events.borrow_mut();
+        if q.len() >= MAX_BRIDGE_EVENTS {
+            if matches!(ev, AppEvent::Quit) {
+                q.pop();
+                q.push(ev);
+            }
+            return;
+        }
+        q.push(ev);
     }
 
     fn drain(&self) -> Vec<AppEvent> {
@@ -301,11 +346,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_DROPFILES => {
             let hdrop = HDROP(wparam.0 as *mut _);
-            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
+            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None).min(32);
             let mut paths = Vec::with_capacity(count as usize);
             for i in 0..count {
                 let len = DragQueryFileW(hdrop, i, None);
-                if len > 0 {
+                if len > 0 && len <= 32_768 {
                     let mut buf = vec![0u16; (len + 1) as usize];
                     let got = DragQueryFileW(hdrop, i, Some(&mut buf));
                     if got > 0 {
@@ -398,6 +443,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_CLIPBOARDUPDATE_MSG => {
             if let Some(b) = bridge {
                 b.push(AppEvent::ClipboardChanged);
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            if let Some(b) = bridge {
+                b.push(AppEvent::Quit);
             }
             LRESULT(0)
         }
@@ -540,6 +591,18 @@ fn tray_tooltip(enabled: bool) -> &'static str {
     }
 }
 
+fn resync_hud_baselines(
+    last_caps_lock: &mut bool,
+    last_brightness: &mut Option<u8>,
+    brightness_supported: &mut bool,
+) {
+    *last_caps_lock = is_caps_lock_on();
+    if let Some(b) = read_display_brightness() {
+        *last_brightness = Some(b);
+        *brightness_supported = true;
+    }
+}
+
 fn save_all_settings(data_dir: &std::path::Path, state: &IslandAppState) {
     let s = Settings {
         theme: state.theme,
@@ -552,6 +615,8 @@ fn save_all_settings(data_dir: &std::path::Path, state: &IslandAppState) {
         horizontal_offset_dip: state.horizontal_offset_dip,
         auto_hide_fullscreen: state.auto_hide_fullscreen,
         hover_to_expand: state.hover_to_expand,
+        quick_hud_enabled: state.quick_hud_enabled,
+        smart_tab: state.smart_tab,
         use_gpu_hw: state.use_gpu_hw,
         eco_idle: state.eco_idle,
         is_enabled: state.is_enabled,
@@ -590,9 +655,7 @@ fn main() {
         .ok()
     };
 
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    }
+    let ole_init_ok = unsafe { OleInitialize(None).is_ok() };
 
     let data_dir = settings::get_data_dir();
     let cfg = settings::load_settings(&settings::settings_path(&data_dir));
@@ -617,6 +680,8 @@ fn main() {
     state.horizontal_offset_dip = cfg.horizontal_offset_dip;
     state.auto_hide_fullscreen = cfg.auto_hide_fullscreen;
     state.hover_to_expand = cfg.hover_to_expand;
+    state.quick_hud_enabled = cfg.quick_hud_enabled;
+    state.smart_tab = cfg.smart_tab;
     state.use_gpu_hw = cfg.use_gpu_hw;
     state.eco_idle = cfg.eco_idle;
     state.is_enabled = if is_autostart { cfg.is_enabled } else { true };
@@ -755,6 +820,11 @@ fn main() {
     let mut down_start_offset = 0.0f32;
     let mut down_local = (0.0f32, 0.0f32);
     let mut last_charging = state.battery.is_charging;
+    let mut prev_enabled = state.is_enabled;
+    let mut last_caps_lock = is_caps_lock_on();
+    let mut last_brightness: Option<u8> = read_display_brightness();
+    let mut brightness_supported = last_brightness.is_some();
+    let mut brightness_retry_ticks: u32 = 0;
     let mut wireless_init_done = false;
     let mut last_frame_time = Instant::now();
     let mut next_frame_at = Instant::now() + Duration::from_millis(50);
@@ -1025,7 +1095,7 @@ fn main() {
                     }
                     state.clamp_mixer_scroll();
 
-                    if dev_switched && state.is_enabled && !state.audio_device_name.is_empty() {
+                    if dev_switched && state.is_enabled && state.quick_hud_enabled && !state.audio_device_name.is_empty() {
                         state.trigger_hud(
                             HudKind::Volume,
                             "Thiết bị âm thanh",
@@ -1036,7 +1106,7 @@ fn main() {
                         );
                         state.wake_activity();
                         dirty = true;
-                    } else if ext_vol && vol_changed && !dragging_vol && state.is_enabled {
+                    } else if ext_vol && vol_changed && !dragging_vol && state.is_enabled && state.quick_hud_enabled {
                         let lbl = if state.is_muted {
                             "Đã tắt tiếng"
                         } else {
@@ -1365,6 +1435,11 @@ fn main() {
                     if let Some(until) = state.temp_hide_until {
                         if Instant::now() >= until {
                             state.temp_hide_until = None;
+                            resync_hud_baselines(
+                                &mut last_caps_lock,
+                                &mut last_brightness,
+                                &mut brightness_supported,
+                            );
                             if !state.is_fullscreen_hidden {
                                 unsafe {
                                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -1389,6 +1464,11 @@ fn main() {
                             }
                             worker.send(MediaCmd::SetPaused(is_fs));
                             if !is_fs {
+                                resync_hud_baselines(
+                                    &mut last_caps_lock,
+                                    &mut last_brightness,
+                                    &mut brightness_supported,
+                                );
                                 state.wake_activity();
                             }
                             visual_changed = true;
@@ -1399,8 +1479,60 @@ fn main() {
                             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                         }
                         worker.send(MediaCmd::SetPaused(false));
+                        resync_hud_baselines(
+                            &mut last_caps_lock,
+                            &mut last_brightness,
+                            &mut brightness_supported,
+                        );
                         state.wake_activity();
                         visual_changed = true;
+                    }
+
+                    // Quick HUD baselines (CapsLock & internal LCD brightness; never false-fires on launch)
+                    if !state.is_fullscreen_hidden {
+                        let cur_caps = is_caps_lock_on();
+                        if cur_caps != last_caps_lock {
+                            last_caps_lock = cur_caps;
+                            if state.quick_hud_enabled {
+                                let (sub, prog, col) = if cur_caps {
+                                    ("Đang BẬT", 1.0, Rgba::new(251, 191, 36, 1.0))
+                                } else {
+                                    ("Đã TẮT", 0.0, Rgba::new(148, 163, 184, 1.0))
+                                };
+                                state.trigger_hud(HudKind::KeyLock, "CapsLock", sub, prog, 1.7, col);
+                                state.wake_activity();
+                                visual_changed = true;
+                            }
+                        }
+
+                        let probe_brightness = if brightness_supported {
+                            true
+                        } else {
+                            brightness_retry_ticks = brightness_retry_ticks.wrapping_add(1);
+                            brightness_retry_ticks % 30 == 0
+                        };
+                        if probe_brightness {
+                            if let Some(cur_b) = read_display_brightness() {
+                                brightness_supported = true;
+                                if let Some(prev_b) = last_brightness {
+                                    if prev_b != cur_b && state.quick_hud_enabled {
+                                        state.trigger_hud(
+                                            HudKind::Brightness,
+                                            "Độ sáng",
+                                            format!("{cur_b}%"),
+                                            cur_b as f32 / 100.0,
+                                            1.8,
+                                            Rgba::new(251, 191, 36, 1.0),
+                                        );
+                                        state.wake_activity();
+                                        visual_changed = true;
+                                    }
+                                }
+                                last_brightness = Some(cur_b);
+                            } else {
+                                brightness_supported = false;
+                            }
+                        }
                     }
 
                     let new_clock = format_local_clock();
@@ -1631,6 +1763,37 @@ fn main() {
                                     media::format_secs(ratio as f64 * state.media.dur_secs as f64);
                             }
                             hover_dirty = true;
+                        }
+                    } else if state.mode == IslandMode::Expanded {
+                        if let Some(HitAction::OpenFile(idx)) = down_hit {
+                            let dist_sq = (x - down_local.0).powi(2) + (y - down_local.1).powi(2);
+                            if dist_sq >= 36.0 {
+                                if let Some(path) = state
+                                    .shelf
+                                    .items
+                                    .get(idx)
+                                    .map(|i| i.full_path.clone())
+                                {
+                                    pointer_down = false;
+                                    down_hit = None;
+                                    bridge.releasing_capture.set(true);
+                                    unsafe {
+                                        let _ = ReleaseCapture();
+                                    }
+                                    bridge.releasing_capture.set(false);
+                                    let dropped = if ole_init_ok {
+                                        let _modal = ModalLoopGuard::enter(&bridge.in_modal_loop);
+                                        start_file_drag_out(hwnd, &path)
+                                    } else {
+                                        false
+                                    };
+                                    if dropped {
+                                        state.spawn_ripple(x, y, 52.0, Rgba::new(52, 211, 153, 1.0));
+                                    }
+                                    last_frame_time = Instant::now();
+                                    dirty = true;
+                                }
+                            }
                         }
                     } else if state.mode == IslandMode::Compact {
                         let mut pt = POINT::default();
@@ -2014,7 +2177,7 @@ fn main() {
                         state.volume_percent = next;
                         state.is_muted = false;
                         worker.send(MediaCmd::SetVolume(next));
-                        if state.mode != IslandMode::Expanded {
+                        if state.mode != IslandMode::Expanded && state.quick_hud_enabled {
                             state.trigger_hud(
                                 HudKind::Volume,
                                 "Âm lượng",
@@ -2061,19 +2224,24 @@ fn main() {
         if open_context_menu {
             let startup_on = settings::startup_is_enabled();
             let lnk_on = settings::has_desktop_shortcut();
-            let cmd = tray.show_context_menu(
-                state.is_enabled,
-                state.skin,
-                state.theme,
-                state.border_style,
-                state.hover_to_expand,
-                state.auto_hide_fullscreen,
-                state.use_gpu_hw,
-                state.eco_idle,
-                state.keep_awake,
-                startup_on,
-                lnk_on,
-            );
+            let cmd = {
+                let _modal = ModalLoopGuard::enter(&bridge.in_modal_loop);
+                tray.show_context_menu(
+                    state.is_enabled,
+                    state.skin,
+                    state.theme,
+                    state.border_style,
+                    state.hover_to_expand,
+                    state.quick_hud_enabled,
+                    state.smart_tab,
+                    state.auto_hide_fullscreen,
+                    state.use_gpu_hw,
+                    state.eco_idle,
+                    state.keep_awake,
+                    startup_on,
+                    lnk_on,
+                )
+            };
             match cmd {
                 CMD_POWER => {
                     let next = !state.is_enabled;
@@ -2179,6 +2347,14 @@ fn main() {
                     state.hover_to_expand = !state.hover_to_expand;
                     save_all_settings(&data_dir, &state);
                 }
+                IDM_QUICK_HUD => {
+                    state.quick_hud_enabled = !state.quick_hud_enabled;
+                    save_all_settings(&data_dir, &state);
+                }
+                IDM_SMART_TAB => {
+                    state.smart_tab = !state.smart_tab;
+                    save_all_settings(&data_dir, &state);
+                }
                 CMD_AUTO_FS => {
                     state.auto_hide_fullscreen = !state.auto_hide_fullscreen;
                     save_all_settings(&data_dir, &state);
@@ -2262,6 +2438,15 @@ fn main() {
         if !running {
             break;
         }
+
+        if state.is_enabled && !prev_enabled {
+            resync_hud_baselines(
+                &mut last_caps_lock,
+                &mut last_brightness,
+                &mut brightness_supported,
+            );
+        }
+        prev_enabled = state.is_enabled;
 
         if state.is_enabled && !state.is_fullscreen_hidden && state.temp_hide_until.is_none() {
             let now = Instant::now();
@@ -2421,7 +2606,39 @@ fn main() {
         let _ = UnregisterHotKey(hwnd, HOTKEY_EXPAND_ID);
         let _ = UnregisterHotKey(hwnd, HOTKEY_POWER_ID);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        CoUninitialize();
+        let _ = DestroyWindow(hwnd);
+        if ole_init_ok {
+            OleUninitialize();
+        }
     }
     drop(bridge);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_bridge_drops_input_in_modal_loop_and_caps_queue() {
+        let b = WindowBridge::new(96, 0);
+        {
+            let _g = ModalLoopGuard::enter(&b.in_modal_loop);
+            b.push(AppEvent::MouseMove(1.0, 2.0, false));
+            b.push(AppEvent::LeftDown(1.0, 2.0));
+            b.push(AppEvent::KeyDown(0x1B));
+            b.push(AppEvent::DropFiles(vec!["C:\\a.txt".to_string()]));
+            b.push(AppEvent::TimerTick);
+        }
+        let drained = b.drain();
+        assert_eq!(drained.len(), 1);
+        assert!(matches!(drained[0], AppEvent::TimerTick));
+
+        for _ in 0..(MAX_BRIDGE_EVENTS + 40) {
+            b.push(AppEvent::TimerTick);
+        }
+        assert_eq!(b.events.borrow().len(), MAX_BRIDGE_EVENTS);
+        b.push(AppEvent::Quit);
+        assert_eq!(b.events.borrow().len(), MAX_BRIDGE_EVENTS);
+        assert!(matches!(b.events.borrow().last(), Some(AppEvent::Quit)));
+    }
 }

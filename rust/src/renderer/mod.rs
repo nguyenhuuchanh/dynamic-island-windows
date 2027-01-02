@@ -208,6 +208,8 @@ pub(super) struct GpuPipeline {
     cached_bg_grad: Option<ID2D1LinearGradientBrush>,
     cached_wash_key: [u8; 3],
     cached_wash_grad: Option<ID2D1LinearGradientBrush>,
+    cached_ambient_glow_key: [u8; 3],
+    cached_ambient_glow_grad: Option<ID2D1RadialGradientBrush>,
     pub(super) cached_spark_key: (u64, u32, u32),
     pub(super) cached_spark_geos: [Option<ID2D1PathGeometry>; 4],
     pub(super) cached_pomo_arc_key: (u32, u32, u32, u32),
@@ -386,7 +388,7 @@ impl D2DRenderer {
         let (bottom_r, ear_r) = clamp_notch_radii(pill, radius, ear_r);
         let notch_bounds = RectF::new(pill.x - ear_r, pill.y, pill.w + ear_r * 2.0, pill.h);
         let pal = state.skin.palette();
-        let accent = state.active_accent();
+        let accent = state.rendered_accent();
         // Decouple outer notch shell geometry settling from internal tab/button springs!
         let geom_settled = state.geometry_settled();
 
@@ -529,9 +531,51 @@ impl D2DRenderer {
                         .DrawGeometry(contour_geo, &pipe.brush, 1.25, Some(&pipe.round_stroke));
                 }
             } else {
-                // Prepare cached music wash brush (0 per-frame allocation)
-                let want_wash =
-                    state.media.has_media && state.media.is_playing && state.mode != IslandMode::Hud;
+                // Prepare cached music ambient radial glow & wash brush (minimal COM churn, clipped to pill)
+                let music_expanded = state.mode == IslandMode::Expanded
+                    && state.active_tab == crate::state::ExpandedTab::Music
+                    && state.media.has_media;
+                let want_wash = state.media.has_media
+                    && state.media.is_playing
+                    && state.mode != IslandMode::Hud
+                    && !music_expanded;
+                if music_expanded {
+                    let qr = ((accent.r * 255.0).round().clamp(0.0, 255.0) as u8) & !1;
+                    let qg = ((accent.g * 255.0).round().clamp(0.0, 255.0) as u8) & !1;
+                    let qb = ((accent.b * 255.0).round().clamp(0.0, 255.0) as u8) & !1;
+                    let gkey = [qr, qg, qb];
+                    if pipe.cached_ambient_glow_grad.is_none()
+                        || pipe.cached_ambient_glow_key != gkey
+                    {
+                        pipe.cached_ambient_glow_grad =
+                            create_radial_glow_gradient(&pipe.ctx, (qr, qg, qb)).ok();
+                        pipe.cached_ambient_glow_key = gkey;
+                    }
+                    if let Some(ref gg) = pipe.cached_ambient_glow_grad {
+                        let base_op = if state.media.is_playing {
+                            if pal.is_light { 0.14 } else { 0.25 }
+                        } else if pal.is_light {
+                            0.07
+                        } else {
+                            0.13
+                        };
+                        let pulse = if state.media.is_playing {
+                            0.90 + 0.10 * (state.eq_phase * 0.45).sin()
+                        } else {
+                            1.0
+                        };
+                        let art_cx = pill.x + 45.0 + state.tab_slide_x.pos * 0.35;
+                        let art_cy = pill.y + 78.0;
+                        gg.SetCenter(D2D_POINT_2F {
+                            x: art_cx,
+                            y: art_cy,
+                        });
+                        gg.SetGradientOriginOffset(D2D_POINT_2F { x: 0.0, y: 0.0 });
+                        gg.SetRadiusX(pill.w * 0.50);
+                        gg.SetRadiusY(pill.h * 0.78);
+                        gg.SetOpacity(base_op * pulse * alpha);
+                    }
+                }
                 if want_wash {
                     let key = [
                         (accent.r * 255.0) as u8,
@@ -571,28 +615,45 @@ impl D2DRenderer {
                 let need_clip_layer =
                     state.theme != AmbientTheme::None || state.has_active_ripples();
                 if need_clip_layer {
-                    let clip_base: ID2D1Geometry = clip_geo.cast()?;
-                    let mut layer_params = D2D1_LAYER_PARAMETERS1 {
-                        contentBounds: to_d2d_rect(notch_bounds),
-                        geometricMask: ManuallyDrop::new(Some(clip_base)),
-                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                        maskTransform: Matrix3x2::identity(),
-                        opacity: 1.0,
-                        opacityBrush: ManuallyDrop::new(None),
-                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                    };
-                    pipe.ctx.PushLayer(&layer_params, None);
+                    if let Ok(clip_base) = clip_geo.cast::<ID2D1Geometry>() {
+                        let mut layer_params = D2D1_LAYER_PARAMETERS1 {
+                            contentBounds: to_d2d_rect(notch_bounds),
+                            geometricMask: ManuallyDrop::new(Some(clip_base)),
+                            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            maskTransform: Matrix3x2::identity(),
+                            opacity: 1.0,
+                            opacityBrush: ManuallyDrop::new(None),
+                            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                        };
+                        pipe.ctx.PushLayer(&layer_params, None);
 
-                    ambient::draw_ambient_effects(pipe, state, pill);
-                    if want_wash {
+                        ambient::draw_ambient_effects(pipe, state, pill);
+                        if music_expanded {
+                            if let Some(ref gg) = pipe.cached_ambient_glow_grad {
+                                pipe.ctx.FillRectangle(&to_d2d_rect(notch_bounds), gg);
+                            }
+                        } else if want_wash {
+                            if let Some(ref wg) = pipe.cached_wash_grad {
+                                pipe.ctx.FillRectangle(&to_d2d_rect(notch_bounds), wg);
+                            }
+                        }
+                        ambient::draw_ripples(&pipe.ctx, &pipe.brush, state, crop_left_dip);
+
+                        pipe.ctx.PopLayer();
+                        ManuallyDrop::drop(&mut layer_params.geometricMask);
+                    } else if music_expanded {
+                        if let Some(ref gg) = pipe.cached_ambient_glow_grad {
+                            pipe.ctx.FillGeometry(&clip_geo, gg, None);
+                        }
+                    } else if want_wash {
                         if let Some(ref wg) = pipe.cached_wash_grad {
-                            pipe.ctx.FillRectangle(&to_d2d_rect(notch_bounds), wg);
+                            pipe.ctx.FillGeometry(&clip_geo, wg, None);
                         }
                     }
-                    ambient::draw_ripples(&pipe.ctx, &pipe.brush, state, crop_left_dip);
-
-                    pipe.ctx.PopLayer();
-                    ManuallyDrop::drop(&mut layer_params.geometricMask);
+                } else if music_expanded {
+                    if let Some(ref gg) = pipe.cached_ambient_glow_grad {
+                        pipe.ctx.FillGeometry(&clip_geo, gg, None);
+                    }
                 } else if want_wash {
                     if let Some(ref wg) = pipe.cached_wash_grad {
                         pipe.ctx.FillGeometry(&clip_geo, wg, None);
@@ -1097,6 +1158,8 @@ fn create_pipeline(
         cached_bg_grad: None,
         cached_wash_key: [0; 3],
         cached_wash_grad: None,
+        cached_ambient_glow_key: [0; 3],
+        cached_ambient_glow_grad: None,
         cached_spark_key: (0, 0, 0),
         cached_spark_geos: [None, None, None, None],
         cached_pomo_arc_key: (0, 0, 0, 0),

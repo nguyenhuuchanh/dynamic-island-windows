@@ -890,6 +890,10 @@ fn read_smtc(
     }
 }
 
+fn is_valid_wic_dimensions(w: u32, h: u32) -> bool {
+    (1..=4096).contains(&w) && (1..=4096).contains(&h)
+}
+
 fn decode_thumbnail_wic(
     thumb_ref: windows::Storage::Streams::IRandomAccessStreamReference,
     wic_cache: &mut Option<IWICImagingFactory>,
@@ -928,7 +932,7 @@ fn decode_thumbnail_wic(
         let mut w = 0u32;
         let mut h = 0u32;
         frame.GetSize(&mut w, &mut h).ok()?;
-        if w == 0 || h == 0 {
+        if !is_valid_wic_dimensions(w, h) {
             return None;
         }
 
@@ -1187,5 +1191,15 @@ mod tests {
             1.0,
         );
         assert!((p_huge - 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn wic_dimensions_reject_zero_and_oversized() {
+        assert!(!is_valid_wic_dimensions(0, 128));
+        assert!(!is_valid_wic_dimensions(128, 0));
+        assert!(!is_valid_wic_dimensions(4097, 100));
+        assert!(!is_valid_wic_dimensions(100, 4097));
+        assert!(is_valid_wic_dimensions(1, 1));
+        assert!(is_valid_wic_dimensions(4096, 4096));
     }
 }

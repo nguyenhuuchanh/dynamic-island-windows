@@ -38,6 +38,8 @@ pub struct Settings {
     pub horizontal_offset_dip: f32,
     pub auto_hide_fullscreen: bool,
     pub hover_to_expand: bool,
+    pub quick_hud_enabled: bool,
+    pub smart_tab: bool,
     pub use_gpu_hw: bool,
     pub eco_idle: bool,
     pub is_enabled: bool,
@@ -56,6 +58,8 @@ impl Default for Settings {
             horizontal_offset_dip: 0.0,
             auto_hide_fullscreen: true,
             hover_to_expand: false,
+            quick_hud_enabled: true,
+            smart_tab: true,
             use_gpu_hw: false,
             eco_idle: true,
             is_enabled: true,
@@ -66,7 +70,12 @@ impl Default for Settings {
 pub fn get_data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(PathBuf::from))
+                .unwrap_or_else(|| PathBuf::from("."))
+        });
     let dir = base.join("DynamicIslandRust");
     let _ = std::fs::create_dir_all(&dir);
     dir
@@ -88,7 +97,7 @@ pub fn serialize_settings(s: &Settings) -> String {
     };
     let pomo = s.pomo_minutes.clamp(5, 90);
     format!(
-        "theme={}\nskin={}\nborder_style={}\nactive_tab={}\npomo_minutes={pomo}\nclip_paused={}\nkeep_awake={}\nhorizontal_offset_dip={offset:.1}\nauto_hide_fullscreen={}\nhover_to_expand={}\nuse_gpu_hw={}\neco_idle={}\nis_enabled={}\n",
+        "theme={}\nskin={}\nborder_style={}\nactive_tab={}\npomo_minutes={pomo}\nclip_paused={}\nkeep_awake={}\nhorizontal_offset_dip={offset:.1}\nauto_hide_fullscreen={}\nhover_to_expand={}\nquick_hud_enabled={}\nsmart_tab={}\nuse_gpu_hw={}\neco_idle={}\nis_enabled={}\n",
         s.theme.key(),
         s.skin.key(),
         s.border_style.key(),
@@ -97,6 +106,8 @@ pub fn serialize_settings(s: &Settings) -> String {
         s.keep_awake,
         s.auto_hide_fullscreen,
         s.hover_to_expand,
+        s.quick_hud_enabled,
+        s.smart_tab,
         s.use_gpu_hw,
         s.eco_idle,
         s.is_enabled,
@@ -169,6 +180,16 @@ pub fn parse_settings(text: &str) -> Settings {
                     s.hover_to_expand = b;
                 }
             }
+            "quick_hud_enabled" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    s.quick_hud_enabled = b;
+                }
+            }
+            "smart_tab" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    s.smart_tab = b;
+                }
+            }
             "use_gpu_hw" => {
                 if let Ok(b) = val.parse::<bool>() {
                     s.use_gpu_hw = b;
@@ -190,7 +211,9 @@ pub fn parse_settings(text: &str) -> Settings {
     s
 }
 
+const MAX_SETTINGS_FILE_BYTES: u64 = 64 * 1024;
 const MAX_SHELF_FILE_BYTES: u64 = 64 * 1024;
+const MAX_SHELF_LINE_BYTES: usize = 4096;
 const ERROR_SHARING_VIOLATION_CODE: i32 = 32;
 const ERROR_ACCESS_DENIED_CODE: i32 = 5;
 const ERROR_LOCK_VIOLATION_CODE: i32 = 33;
@@ -265,8 +288,20 @@ fn looks_corrupt_settings_text(txt: &str) -> bool {
 
 pub fn load_settings(path: &Path) -> Settings {
     for attempt in 0..=2usize {
-        match std::fs::read(path) {
-            Ok(bytes) => {
+        match std::fs::File::open(path) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                if file
+                    .take(MAX_SETTINGS_FILE_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .is_err()
+                {
+                    return Settings::default();
+                }
+                if bytes.len() as u64 > MAX_SETTINGS_FILE_BYTES {
+                    let _ = quarantine_bad_file(path);
+                    return Settings::default();
+                }
                 let Ok(txt) = String::from_utf8(bytes) else {
                     let _ = quarantine_bad_file(path);
                     return Settings::default();
@@ -314,7 +349,7 @@ pub fn load_shelf_paths(path: &Path) -> Vec<String> {
     let mut lines: Vec<&str> = txt
         .lines()
         .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty() && l.len() <= MAX_SHELF_LINE_BYTES)
         .collect();
     if truncated && !lines.is_empty() {
         // Drop the trailing line that may have been sliced at the 64 KB cap.
@@ -455,7 +490,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if bak.exists() && path.exists() {
         let _ = std::fs::remove_file(&bak);
     }
-    if !keep_tmp_as_recovery && path.exists() {
+    if !keep_tmp_as_recovery {
         let _ = std::fs::remove_file(&tmp);
     }
     Err(last_err)
@@ -709,6 +744,8 @@ mod tests {
             horizontal_offset_dip: 123.5,
             auto_hide_fullscreen: false,
             hover_to_expand: true,
+            quick_hud_enabled: false,
+            smart_tab: false,
             use_gpu_hw: true,
             eco_idle: false,
             is_enabled: false,
@@ -725,9 +762,18 @@ mod tests {
         assert!((parsed.horizontal_offset_dip - 123.5).abs() < 0.1);
         assert!(!parsed.auto_hide_fullscreen);
         assert!(parsed.hover_to_expand);
+        assert!(!parsed.quick_hud_enabled);
+        assert!(!parsed.smart_tab);
         assert!(parsed.use_gpu_hw);
         assert!(!parsed.eco_idle);
         assert!(!parsed.is_enabled);
+    }
+
+    #[test]
+    fn settings_v104_flags_default_true_when_missing() {
+        let parsed = parse_settings("theme=CloudWaves\nskin=Obsidian\n");
+        assert!(parsed.quick_hud_enabled);
+        assert!(parsed.smart_tab);
     }
 
     #[test]
@@ -873,6 +919,43 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["settings.conf".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_settings_quarantines_oversized_file() {
+        let dir = std::env::temp_dir().join(format!("di_rs_big_cfg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.conf");
+        let mut huge = String::from("theme=Sakura\n");
+        huge.push_str(&"#x".repeat((MAX_SETTINGS_FILE_BYTES as usize) / 2 + 64));
+        std::fs::write(&p, huge.as_bytes()).unwrap();
+
+        let loaded = load_settings(&p);
+        assert_eq!(loaded.theme, AmbientTheme::CloudWaves);
+        assert!(!p.exists(), "oversized settings file must be quarantined");
+        let bad_count = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".bad."))
+            .count();
+        assert_eq!(bad_count, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_shelf_paths_skips_lines_over_max_line_bytes() {
+        let dir = std::env::temp_dir().join(format!("di_rs_shelf_line_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("shelf.txt");
+        let long_line = format!("C:\\temp\\{}.txt\n", "a".repeat(MAX_SHELF_LINE_BYTES + 10));
+        let content = format!("{long_line}C:\\temp\\ok.txt\n");
+        std::fs::write(&p, content.as_bytes()).unwrap();
+
+        let paths = load_shelf_paths(&p);
+        assert_eq!(paths, vec!["C:\\temp\\ok.txt".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

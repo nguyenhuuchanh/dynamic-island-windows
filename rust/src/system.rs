@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Devices::DeviceQuery::{
@@ -16,8 +17,9 @@ use windows::Win32::Devices::Properties::{
     DEVPROP_TYPE_UINT32,
 };
 use windows::Win32::Foundation::{
-    BOOL, CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME, HANDLE, HGLOBAL, HWND, LPARAM,
-    POINT, RECT, S_OK, WPARAM,
+    BOOL, CloseHandle, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
+    ERROR_MORE_DATA, ERROR_SUCCESS, E_NOINTERFACE, E_POINTER, FILETIME, GENERIC_READ, HANDLE,
+    HGLOBAL, HWND, LPARAM, POINT, RECT, S_OK, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, GetMonitorInfoW, MonitorFromWindow,
@@ -29,7 +31,10 @@ use windows::Win32::Media::Audio::{
     eMultimedia, eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
     IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IDataObject, CLSCTX_ALL, STGM_READ};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -45,7 +50,9 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
 };
-use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{
+    DoDragDrop, IDropSource, CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY,
+};
 use windows::Win32::System::Power::{
     GetSystemPowerStatus, SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
     SYSTEM_POWER_STATUS,
@@ -60,11 +67,14 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, GetSystemTimes, OpenProcess, QueryFullProcessImageNameW,
     SetProcessWorkingSetSize, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL};
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 use windows::Win32::UI::Shell::{
-    ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, SHQueryUserNotificationState,
-    ShellExecuteW, Shell_NotifyIconW, DROPFILES, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    ILCreateFromPathW, ILFree, IShellFolder, SHBindToParent, SHOpenFolderAndSelectItems,
+    SHParseDisplayName, SHQueryUserNotificationState, ShellExecuteW, Shell_NotifyIconW, DROPFILES,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::core::Interface;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -78,8 +88,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::settings::render_pill_icon_bgra;
 use crate::state::{
-    AmbientTheme, AppAudioSession, BatteryState, BorderStyle, FileLockStatus, GlassSkin,
-    ProcessEntry, WirelessDeviceBattery, WirelessKind, MAX_CLIP_CHARS, MAX_MIXER_APPS,
+    is_unc_path, AmbientTheme, AppAudioSession, BatteryState, BorderStyle, FileLockStatus,
+    GlassSkin, ProcessEntry, WirelessDeviceBattery, WirelessKind, MAX_CLIP_CHARS, MAX_MIXER_APPS,
 };
 
 pub const WM_TRAYICON: u32 = 0x8000 + 0x42; // WM_APP + 0x42
@@ -102,6 +112,230 @@ pub fn read_battery() -> BatteryState {
         } else {
             BatteryState::default()
         }
+    }
+}
+
+pub fn is_caps_lock_on() -> bool {
+    unsafe { (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0 }
+}
+
+const IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS: u32 = 0x0023_0498;
+
+#[repr(C)]
+struct DisplayBrightness {
+    uc_display_policy: u8,
+    uc_ac_brightness: u8,
+    uc_dc_brightness: u8,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn DeviceIoControl(
+        h_device: *mut c_void,
+        dw_io_control_code: u32,
+        lp_in_buffer: *const c_void,
+        n_in_buffer_size: u32,
+        lp_out_buffer: *mut c_void,
+        n_out_buffer_size: u32,
+        lp_bytes_returned: *mut u32,
+        lp_overlapped: *mut c_void,
+    ) -> i32;
+}
+
+/// Reads internal LCD panel brightness via `\\.\LCD` + `IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS`.
+/// Returns `None` gracefully on desktops or external monitors without an LCD driver.
+pub fn read_display_brightness() -> Option<u8> {
+    let dev_name = HSTRING::from(r"\\.\LCD");
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(dev_name.as_ptr()),
+            GENERIC_READ.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            HANDLE::default(),
+        )
+        .ok()?
+    };
+    let mut info = DisplayBrightness {
+        uc_display_policy: 0,
+        uc_ac_brightness: 0,
+        uc_dc_brightness: 0,
+    };
+    let mut bytes_returned: u32 = 0;
+    let ok = unsafe {
+        let rc = DeviceIoControl(
+            handle.0,
+            IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS,
+            std::ptr::null(),
+            0,
+            (&mut info as *mut DisplayBrightness) as *mut c_void,
+            std::mem::size_of::<DisplayBrightness>() as u32,
+            &mut bytes_returned,
+            std::ptr::null_mut(),
+        );
+        let _ = CloseHandle(handle);
+        rc != 0 && bytes_returned as usize >= std::mem::size_of::<DisplayBrightness>()
+    };
+    if !ok {
+        return None;
+    }
+    let raw = match info.uc_display_policy {
+        1 => info.uc_ac_brightness,
+        2 => info.uc_dc_brightness,
+        _ => {
+            let mut s = SYSTEM_POWER_STATUS::default();
+            if unsafe { GetSystemPowerStatus(&mut s).is_ok() } && s.ACLineStatus == 0 {
+                info.uc_dc_brightness
+            } else {
+                info.uc_ac_brightness
+            }
+        }
+    };
+    if raw <= 100 { Some(raw) } else { None }
+}
+
+// Minimal manual COM IDropSource for OLE drag-out (zero extra crates, zero leaks)
+const MK_LBUTTON_FLAG: u32 = 0x0001;
+
+#[repr(C)]
+struct DropSourceVtbl {
+    base: windows::core::IUnknown_Vtbl,
+    query_continue_drag:
+        unsafe extern "system" fn(*mut c_void, BOOL, u32) -> windows::core::HRESULT,
+    give_feedback:
+        unsafe extern "system" fn(*mut c_void, DROPEFFECT) -> windows::core::HRESULT,
+}
+
+#[repr(C)]
+struct SimpleDropSource {
+    vtbl: *const DropSourceVtbl,
+    refs: AtomicU32,
+}
+
+static DROP_SOURCE_VTBL: DropSourceVtbl = DropSourceVtbl {
+    base: windows::core::IUnknown_Vtbl {
+        QueryInterface: drop_source_qi,
+        AddRef: drop_source_add_ref,
+        Release: drop_source_release,
+    },
+    query_continue_drag: drop_source_query_continue,
+    give_feedback: drop_source_give_feedback,
+};
+
+fn drop_source_vtbl() -> *const DropSourceVtbl {
+    &DROP_SOURCE_VTBL
+}
+
+unsafe extern "system" fn drop_source_qi(
+    this: *mut c_void,
+    iid: *const GUID,
+    interface: *mut *mut c_void,
+) -> windows::core::HRESULT {
+    if interface.is_null() {
+        return E_POINTER;
+    }
+    *interface = std::ptr::null_mut();
+    if iid.is_null() {
+        return E_NOINTERFACE;
+    }
+    if *iid == windows::core::IUnknown::IID || *iid == IDropSource::IID {
+        *interface = this;
+        drop_source_add_ref(this);
+        S_OK
+    } else {
+        E_NOINTERFACE
+    }
+}
+
+unsafe extern "system" fn drop_source_add_ref(this: *mut c_void) -> u32 {
+    let src = &*(this as *const SimpleDropSource);
+    src.refs.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+unsafe extern "system" fn drop_source_release(this: *mut c_void) -> u32 {
+    let src = &*(this as *const SimpleDropSource);
+    let prev = src.refs.fetch_sub(1, Ordering::Release);
+    if prev == 1 {
+        std::sync::atomic::fence(Ordering::Acquire);
+        drop(Box::from_raw(this as *mut SimpleDropSource));
+    }
+    prev - 1
+}
+
+unsafe extern "system" fn drop_source_query_continue(
+    _this: *mut c_void,
+    f_escape_pressed: BOOL,
+    grf_key_state: u32,
+) -> windows::core::HRESULT {
+    if f_escape_pressed.as_bool() {
+        DRAGDROP_S_CANCEL
+    } else if (grf_key_state & MK_LBUTTON_FLAG) == 0 {
+        DRAGDROP_S_DROP
+    } else {
+        S_OK
+    }
+}
+
+unsafe extern "system" fn drop_source_give_feedback(
+    _this: *mut c_void,
+    _dw_effect: DROPEFFECT,
+) -> windows::core::HRESULT {
+    DRAGDROP_S_USEDEFAULTCURSORS
+}
+
+fn create_drop_source() -> IDropSource {
+    let boxed = Box::new(SimpleDropSource {
+        vtbl: drop_source_vtbl(),
+        refs: AtomicU32::new(1),
+    });
+    let raw = Box::into_raw(boxed) as *mut c_void;
+    unsafe { IDropSource::from_raw(raw) }
+}
+
+struct PidlGuard(*mut ITEMIDLIST);
+
+impl Drop for PidlGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CoTaskMemFree(Some(self.0 as *const _));
+            }
+        }
+    }
+}
+
+/// Initiates an OLE file copy drag-out operation (`DROPEFFECT_COPY`) using Shell `IDataObject`.
+/// Caller must run on an OLE-initialized STA UI thread (`OleInitialize`).
+pub fn start_file_drag_out(hwnd: HWND, path: &str) -> bool {
+    if is_unc_path(path) || !Path::new(path).exists() {
+        return false;
+    }
+    let path_h = HSTRING::from(path);
+    unsafe {
+        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        if SHParseDisplayName(PCWSTR(path_h.as_ptr()), None, &mut pidl, 0, None).is_err()
+            || pidl.is_null()
+        {
+            return false;
+        }
+        let _guard = PidlGuard(pidl);
+        let mut child_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        let Ok(folder) = SHBindToParent::<IShellFolder>(pidl, Some(&mut child_pidl)) else {
+            return false;
+        };
+        if child_pidl.is_null() {
+            return false;
+        }
+        let items = [child_pidl as *const ITEMIDLIST];
+        let Ok(data_obj) = folder.GetUIObjectOf::<_, IDataObject>(hwnd, &items, None) else {
+            return false;
+        };
+        let drop_src = create_drop_source();
+        let mut effect = DROPEFFECT(0);
+        let hr = DoDragDrop(&data_obj, &drop_src, DROPEFFECT_COPY, &mut effect);
+        hr == DRAGDROP_S_DROP
     }
 }
 
@@ -1111,10 +1345,28 @@ pub fn play_gentle_chime() {
 }
 
 pub fn is_dangerous_executable_path(path: &str) -> bool {
-    let ext = Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.trim().to_ascii_lowercase())
+    let tail = path
+        .trim()
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(path)
+        .trim();
+    let after_drive = if tail.len() >= 2
+        && tail.as_bytes()[0].is_ascii_alphabetic()
+        && tail.as_bytes()[1] == b':'
+    {
+        &tail[2..]
+    } else {
+        tail
+    };
+    let no_ads = after_drive
+        .split_once(':')
+        .map(|(head, _)| head)
+        .unwrap_or(after_drive);
+    let cleaned = no_ads.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let ext = cleaned
+        .rsplit_once('.')
+        .map(|(_, e)| e.trim().to_ascii_lowercase())
         .unwrap_or_default();
     matches!(
         ext.as_str(),
@@ -1136,11 +1388,40 @@ pub fn is_dangerous_executable_path(path: &str) -> bool {
             | "lnk"
             | "reg"
             | "msc"
+            | "url"
+            | "cpl"
+            | "chm"
+            | "jar"
+            | "py"
+            | "pyw"
+            | "scf"
+            | "sct"
+            | "ws"
+            | "application"
+            | "appref-ms"
+            | "xbap"
+            | "msp"
+            | "msu"
+            | "diagcab"
+            | "msix"
+            | "appx"
+            | "iso"
+            | "vhd"
+            | "vhdx"
+            | "img"
+            | "inf"
+            | "gadget"
+            | "psm1"
+            | "psd1"
+            | "ps1xml"
+            | "docm"
+            | "xlsm"
+            | "pptm"
     )
 }
 
 pub fn reveal_in_explorer(target: &str) {
-    if !Path::new(target).exists() {
+    if is_unc_path(target) || !Path::new(target).exists() {
         return;
     }
     unsafe {
@@ -1218,18 +1499,26 @@ pub fn focus_app_window_by_name(source_app: &str) -> bool {
 }
 
 pub fn open_path_shell(target: &str) {
-    if !Path::new(target).exists() {
+    if is_unc_path(target) || !Path::new(target).exists() {
         return;
     }
+    let parent_h = Path::new(target)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| HSTRING::from(p.to_string_lossy().as_ref()));
     unsafe {
         let verb = HSTRING::from("open");
         let path = HSTRING::from(target);
+        let dir = parent_h
+            .as_ref()
+            .map(|h| PCWSTR(h.as_ptr()))
+            .unwrap_or(PCWSTR::null());
         let _ = ShellExecuteW(
             None,
             PCWSTR(verb.as_ptr()),
             PCWSTR(path.as_ptr()),
             None,
-            None,
+            dir,
             SW_SHOWNORMAL,
         );
     }
@@ -1927,6 +2216,8 @@ pub const CMD_GPU_HW: u32 = 1011;
 pub const CMD_ECO_IDLE: u32 = 1012;
 pub const CMD_SNAP_LEFT: u32 = 1013;
 pub const CMD_KEEP_AWAKE: u32 = 1014;
+pub const IDM_QUICK_HUD: u32 = 1015;
+pub const IDM_SMART_TAB: u32 = 1016;
 pub const CMD_SKIN_BASE: u32 = 1100;
 pub const CMD_THEME_BASE: u32 = 1200;
 pub const CMD_BORDER_BASE: u32 = 1300;
@@ -1996,6 +2287,8 @@ impl TrayIcon {
         theme: AmbientTheme,
         border: BorderStyle,
         hover_to_expand: bool,
+        quick_hud_enabled: bool,
+        smart_tab: bool,
         auto_hide_fs: bool,
         use_gpu_hw: bool,
         eco_idle: bool,
@@ -2053,6 +2346,8 @@ impl TrayIcon {
 
             append_sep(hmenu);
             append_str(hmenu, CMD_HOVER, "Tự mở khi rê chuột", hover_to_expand);
+            append_str(hmenu, IDM_QUICK_HUD, "HUD nhanh (Âm lượng / Sáng / CapsLock)", quick_hud_enabled);
+            append_str(hmenu, IDM_SMART_TAB, "Tự chọn tab thông minh (Nhạc / Tập trung)", smart_tab);
             append_str(hmenu, CMD_AUTO_FS, "Tự ẩn khi toàn màn hình (F11/Game)", auto_hide_fs);
             append_str(hmenu, CMD_ECO_IDLE, "Chế độ Eco 0% CPU khi rảnh", eco_idle);
             append_str(hmenu, CMD_KEEP_AWAKE, "Giữ sáng màn hình (Caffeine)", keep_awake);
@@ -2247,10 +2542,45 @@ mod tests {
 
     #[test]
     fn dangerous_executable_filter_blocks_scripts_and_allows_docs() {
-        for bad in ["a.exe", "run.BAT", "tool.cmd", "x.ps1", "drop.lnk", "evil.vbs", "s.msi", "p.scr"] {
+        for bad in [
+            "a.exe",
+            "run.BAT",
+            "tool.cmd",
+            "x.ps1",
+            "drop.lnk",
+            "evil.vbs",
+            "s.msi",
+            "p.scr",
+            "evil.bat::$DATA",
+            "drop.ps1:zone.identifier",
+            "run.cmd. ",
+            "macro.docm",
+            "book.xlsm",
+            "deck.pptm",
+            "link.url",
+            "panel.cpl",
+            "help.chm",
+            "app.jar",
+            "script.pyw",
+            "pkg.msix",
+            "disk.vhdx",
+            "disk.iso",
+            "C:run.bat",
+            "mod.psm1",
+            "cfg.ps1xml",
+            "app.xbap",
+        ] {
             assert!(is_dangerous_executable_path(bad), "expected blocked: {bad}");
         }
-        for safe in ["report.pdf", "notes.docx", "photo.png", "readme.txt", "song.mp3", "noext"] {
+        for safe in [
+            "report.pdf",
+            "notes.docx",
+            "photo.png",
+            "readme.txt",
+            "song.mp3",
+            "noext",
+            "notes.pdf::$DATA",
+        ] {
             assert!(!is_dangerous_executable_path(safe), "expected safe: {safe}");
         }
     }
@@ -2357,5 +2687,28 @@ mod tests {
         assert!(!app_names_match("a", "Spotify"));
         assert!(!app_names_match("ap", "App 123"));
         assert!(!app_names_match("Hệ thống", "System"));
+    }
+
+    #[test]
+    fn drop_source_vtbl_matches_windows_idropsource_abi() {
+        use windows::Win32::System::Ole::IDropSource_Vtbl;
+        assert_eq!(
+            std::mem::size_of::<DropSourceVtbl>(),
+            std::mem::size_of::<IDropSource_Vtbl>()
+        );
+        assert_eq!(
+            std::mem::align_of::<DropSourceVtbl>(),
+            std::mem::align_of::<IDropSource_Vtbl>()
+        );
+        let src = create_drop_source();
+        drop(src);
+    }
+
+    #[test]
+    fn read_display_brightness_never_panics_and_is_bounded() {
+        if let Some(pct) = read_display_brightness() {
+            assert!(pct <= 100);
+        }
+        let _ = is_caps_lock_on();
     }
 }

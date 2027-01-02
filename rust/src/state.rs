@@ -190,6 +190,15 @@ impl ExpandedTab {
             _ => None,
         }
     }
+
+    pub fn index(self) -> usize {
+        match self {
+            ExpandedTab::Music => 0,
+            ExpandedTab::Shelf => 1,
+            ExpandedTab::Clip => 2,
+            ExpandedTab::Focus => 3,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -668,6 +677,8 @@ impl Default for ClickRipple {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudKind {
     Volume,
+    Brightness,
+    KeyLock,
     Power,
     Tool,
 }
@@ -699,7 +710,10 @@ impl Spring1D {
     }
 
     pub fn step(&mut self, dt_raw: f32) {
-        let dt = dt_raw.clamp(0.0, 0.07);
+        if !dt_raw.is_finite() {
+            return;
+        }
+        let dt = dt_raw.clamp(0.0, 0.05);
         if dt <= 0.0 {
             return;
         }
@@ -900,12 +914,18 @@ pub struct FileShelfStore {
     pub items: Vec<FileShelfItem>,
 }
 
+pub fn is_unc_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let b = trimmed.as_bytes();
+    b.len() >= 2 && matches!(b[0], b'\\' | b'/') && matches!(b[1], b'\\' | b'/')
+}
+
 impl FileShelfStore {
     pub fn add_paths(&mut self, paths: &[String]) -> usize {
         let mut added = 0;
         for raw in paths {
             let trimmed = raw.trim();
-            if trimmed.is_empty() {
+            if trimmed.is_empty() || is_unc_path(trimmed) {
                 continue;
             }
             let p = Path::new(trimmed);
@@ -1514,6 +1534,8 @@ pub struct IslandAppState {
     pub is_enabled: bool,
     pub auto_hide_fullscreen: bool,
     pub hover_to_expand: bool,
+    pub quick_hud_enabled: bool,
+    pub smart_tab: bool,
     pub use_gpu_hw: bool,
     pub eco_idle: bool,
     pub compact_idle_sec: f32,
@@ -1527,8 +1549,12 @@ pub struct IslandAppState {
     pub radius_spring: Spring1D,
     pub tab_capsule_x: Spring1D,
     pub tab_capsule_w: Spring1D,
+    pub tab_slide_x: Spring1D,
     pub content_alpha: Spring1D,
     pub play_scale: Spring1D,
+    pub accent_r: f32,
+    pub accent_g: f32,
+    pub accent_b: f32,
     pub border_phase: f32,
     pub border_breath_phase: f32,
     pub ambient: AmbientSim,
@@ -1587,6 +1613,8 @@ impl IslandAppState {
             is_enabled: true,
             auto_hide_fullscreen: true,
             hover_to_expand: false,
+            quick_hud_enabled: true,
+            smart_tab: true,
             use_gpu_hw: false,
             eco_idle: true,
             compact_idle_sec: 0.0,
@@ -1598,8 +1626,12 @@ impl IslandAppState {
             radius_spring: Spring1D::new(COMPACT_R, 760.0, 55.0),
             tab_capsule_x: Spring1D::new(0.0, 420.0, 32.0),
             tab_capsule_w: Spring1D::new(48.0, 420.0, 32.0),
+            tab_slide_x: Spring1D::new(0.0, 520.0, 36.0),
             content_alpha: Spring1D::new(1.0, 560.0, 46.0),
             play_scale: Spring1D::new(1.0, 520.0, 28.0),
+            accent_r: 56.0 / 255.0,
+            accent_g: 189.0 / 255.0,
+            accent_b: 248.0 / 255.0,
             border_phase: 0.0,
             border_breath_phase: 0.0,
             ambient: AmbientSim::new(),
@@ -1661,10 +1693,30 @@ impl IslandAppState {
         }
     }
 
+    pub fn pick_smart_tab(&self) -> ExpandedTab {
+        if self.smart_tab {
+            if self.media.has_media && self.media.is_playing {
+                return ExpandedTab::Music;
+            }
+            if self.pomodoro.is_running {
+                return ExpandedTab::Focus;
+            }
+        }
+        self.active_tab
+    }
+
     pub fn expand(&mut self, tab: Option<ExpandedTab>) {
         if let Some(t) = tab {
             self.active_tab = t;
             self.sync_tab_targets();
+            self.tab_slide_x.snap(0.0);
+        } else if self.mode != IslandMode::Expanded {
+            let chosen = self.pick_smart_tab();
+            if chosen != self.active_tab {
+                self.active_tab = chosen;
+                self.sync_tab_targets();
+                self.tab_slide_x.snap(0.0);
+            }
         }
         if self.mode != IslandMode::Expanded {
             self.mode = IslandMode::Expanded;
@@ -1760,8 +1812,15 @@ impl IslandAppState {
 
     pub fn select_tab(&mut self, tab: ExpandedTab) {
         if self.active_tab != tab {
+            let slide_start = if tab.index() > self.active_tab.index() {
+                16.0
+            } else {
+                -16.0
+            };
             self.active_tab = tab;
             self.sync_tab_targets();
+            self.tab_slide_x.snap(slide_start);
+            self.tab_slide_x.target = 0.0;
             self.content_alpha.snap(0.3);
             self.content_alpha.target = 1.0;
         }
@@ -1834,8 +1893,30 @@ impl IslandAppState {
         }
         self.tab_capsule_x.step(dt);
         self.tab_capsule_w.step(dt);
+        self.tab_slide_x.step(dt);
         self.content_alpha.step(dt);
         self.play_scale.step(dt);
+
+        let target_acc = self.active_accent();
+        if (self.eco_idle
+            && self.mode == IslandMode::Compact
+            && self.compact_idle_sec >= ECO_IDLE_DELAY_SEC)
+            || self.accent_is_settled()
+        {
+            self.accent_r = target_acc.r;
+            self.accent_g = target_acc.g;
+            self.accent_b = target_acc.b;
+        } else {
+            let k = 1.0 - (-8.5 * dt).exp();
+            self.accent_r += (target_acc.r - self.accent_r) * k;
+            self.accent_g += (target_acc.g - self.accent_g) * k;
+            self.accent_b += (target_acc.b - self.accent_b) * k;
+            if self.accent_is_settled() {
+                self.accent_r = target_acc.r;
+                self.accent_g = target_acc.g;
+                self.accent_b = target_acc.b;
+            }
+        }
 
         for r in &mut self.ripples {
             if r.active {
@@ -1935,8 +2016,26 @@ impl IslandAppState {
         self.geometry_settled()
             && self.tab_capsule_x.is_settled(0.15)
             && self.tab_capsule_w.is_settled(0.15)
+            && self.tab_slide_x.is_settled(0.15)
             && self.content_alpha.is_settled(0.01)
             && self.play_scale.is_settled(0.005)
+            && self.accent_is_settled()
+    }
+
+    pub fn accent_is_settled(&self) -> bool {
+        let target = self.active_accent();
+        (target.r - self.accent_r).abs() <= 0.004
+            && (target.g - self.accent_g).abs() <= 0.004
+            && (target.b - self.accent_b).abs() <= 0.004
+    }
+
+    pub fn rendered_accent(&self) -> Rgba {
+        Rgba {
+            r: self.accent_r.clamp(0.0, 1.0),
+            g: self.accent_g.clamp(0.0, 1.0),
+            b: self.accent_b.clamp(0.0, 1.0),
+            a: 1.0,
+        }
     }
 
     pub fn needs_continuous_frame(&self) -> bool {
@@ -2020,12 +2119,12 @@ mod tests {
     fn clipboard_history_dedups_trims_and_respects_pause() {
         let mut store = ClipboardHistoryStore::default();
         assert!(!store.push_text("   ", "15:00"));
-        assert!(store.push_text("  Xin chào\nThế giới  ", "15:01"));
-        assert_eq!(store.items[0].preview, "Xin chào Thế giới");
+        assert!(store.push_text("  Xin chào\nBạn  ", "15:01"));
+        assert_eq!(store.items[0].preview, "Xin chào Bạn");
         assert!(store.push_text("https://example.org", "15:02"));
         assert_eq!(store.items[0].full_text, "https://example.org");
         // Duplicate moves to top
-        assert!(store.push_text("Xin chào\nThế giới", "15:03"));
+        assert!(store.push_text("Xin chào\nBạn", "15:03"));
         assert_eq!(store.items.len(), 2);
         assert_eq!(store.items[0].time_label, "15:03");
         // Pause blocks new pushes
@@ -2401,7 +2500,7 @@ mod tests {
         let mut store = ClipboardHistoryStore::default();
         assert!(store.push_text("Ghi chú thường 1", "16:00"));
         assert!(store.push_text("https://lms.example.org/course/123", "16:01"));
-        assert!(store.push_text("1234567890", "16:02"));
+        assert!(store.push_text("2026601234", "16:02"));
         assert!(store.push_text("fn main() { println!(\"hi\"); }", "16:03"));
 
         assert_eq!(store.items[0].kind, ClipKind::Code);
@@ -2409,14 +2508,14 @@ mod tests {
         assert_eq!(store.items[2].kind, ClipKind::Link);
         assert_eq!(store.items[3].kind, ClipKind::Text);
 
-        // Pin numeric code ("1234567890" at idx 1) -> moves to top & survives clear()
+        // Pin student ID ("2026601234" at idx 1) -> moves to top & survives clear()
         assert!(store.toggle_pin(1));
         assert!(store.items[0].pinned);
-        assert_eq!(store.items[0].full_text, "1234567890");
+        assert_eq!(store.items[0].full_text, "2026601234");
 
         store.clear();
         assert_eq!(store.items.len(), 1);
-        assert_eq!(store.items[0].full_text, "1234567890");
+        assert_eq!(store.items[0].full_text, "2026601234");
         // Second clear when only pinned remain clears all
         store.clear();
         assert!(store.items.is_empty());
@@ -2505,5 +2604,167 @@ mod tests {
         assert!(!p.is_running);
         assert_eq!(p.remaining_secs, 0);
         assert_eq!(p.completed_sessions, 1);
+    }
+
+    #[test]
+    fn quick_hud_defaults_and_brightness_keylock_variants() {
+        let mut st = IslandAppState::new();
+        assert!(st.quick_hud_enabled);
+        assert!(st.smart_tab);
+
+        st.trigger_hud(
+            HudKind::Brightness,
+            "Độ sáng",
+            "80%",
+            0.8,
+            1.8,
+            Rgba::new(251, 191, 36, 1.0),
+        );
+        assert_eq!(st.mode, IslandMode::Hud);
+        assert_eq!(st.hud_kind, HudKind::Brightness);
+        assert_eq!(st.hud_value, "80%");
+
+        st.trigger_hud(
+            HudKind::KeyLock,
+            "CapsLock",
+            "Đang BẬT",
+            1.0,
+            1.7,
+            Rgba::new(251, 191, 36, 1.0),
+        );
+        assert_eq!(st.hud_kind, HudKind::KeyLock);
+        assert_eq!(st.hud_title, "CapsLock");
+        assert_eq!(st.hud_value, "Đang BẬT");
+    }
+
+    #[test]
+    fn smart_tab_picks_music_then_focus_and_preserves_explicit_shelf_drop() {
+        let mut st = IslandAppState::new();
+        st.active_tab = ExpandedTab::Clip;
+        assert_eq!(st.pick_smart_tab(), ExpandedTab::Clip);
+
+        st.pomodoro.toggle();
+        assert_eq!(st.pick_smart_tab(), ExpandedTab::Focus);
+
+        st.media.has_media = true;
+        st.media.is_playing = true;
+        assert_eq!(st.pick_smart_tab(), ExpandedTab::Music);
+
+        // Expand(None) uses smart tab
+        st.expand(None);
+        assert_eq!(st.active_tab, ExpandedTab::Music);
+
+        // Explicit Shelf drag-drop overrides smart tab
+        st.collapse();
+        st.expand(Some(ExpandedTab::Shelf));
+        assert_eq!(st.active_tab, ExpandedTab::Shelf);
+
+        // Disabled smart_tab keeps active_tab
+        st.collapse();
+        st.smart_tab = false;
+        assert_eq!(st.pick_smart_tab(), ExpandedTab::Shelf);
+        st.expand(None);
+        assert_eq!(st.active_tab, ExpandedTab::Shelf);
+    }
+
+    #[test]
+    fn tab_slide_x_moves_directionally_and_settles_to_zero() {
+        let mut st = IslandAppState::new();
+        st.active_tab = ExpandedTab::Music;
+        st.select_tab(ExpandedTab::Focus);
+        assert!((st.tab_slide_x.pos - 16.0).abs() < 0.01);
+        assert!((st.tab_slide_x.target - 0.0).abs() < 0.01);
+        assert!(!st.springs_settled());
+        assert!(st.geometry_settled());
+
+        for _ in 0..45 {
+            st.step_animation(1.0 / 60.0);
+        }
+        assert!(st.tab_slide_x.is_settled(0.15));
+        assert!((st.tab_slide_x.pos).abs() < 0.01);
+
+        st.select_tab(ExpandedTab::Shelf);
+        assert!((st.tab_slide_x.pos - (-16.0)).abs() < 0.01);
+        for _ in 0..45 {
+            st.step_animation(1.0 / 60.0);
+        }
+        assert!((st.tab_slide_x.pos).abs() < 0.01);
+    }
+
+    #[test]
+    fn rendered_accent_lerps_smoothly_and_snaps_when_settled() {
+        let mut st = IslandAppState::new();
+        st.theme = AmbientTheme::None;
+        st.border_style = BorderStyle::Static;
+        let initial = st.rendered_accent();
+        st.media.has_media = true;
+        st.media.is_playing = true;
+        st.media.accent = Rgba::new(244, 63, 94, 1.0); // rose
+
+        assert!(!st.accent_is_settled());
+        st.step_animation(1.0 / 60.0);
+        let mid = st.rendered_accent();
+        assert!(mid.r > initial.r && mid.r < st.media.accent.r);
+        assert!(mid.b < initial.b && mid.b > st.media.accent.b);
+
+        for _ in 0..80 {
+            st.step_animation(1.0 / 60.0);
+        }
+        let final_c = st.rendered_accent();
+        assert!(st.accent_is_settled());
+        assert!((final_c.r - st.media.accent.r).abs() < 0.001);
+        assert!((final_c.g - st.media.accent.g).abs() < 0.001);
+        assert!((final_c.b - st.media.accent.b).abs() < 0.001);
+
+        // Snaps immediately when eco_idle is sleeping in Compact mode
+        st.media.is_playing = false;
+        st.theme = AmbientTheme::Sakura;
+        st.compact_idle_sec = ECO_IDLE_DELAY_SEC + 1.0;
+        st.step_animation(1.0 / 60.0);
+        let target = st.active_accent();
+        assert!((st.rendered_accent().r - target.r).abs() < 0.001);
+    }
+
+    #[test]
+    fn spring_ignores_nan_and_inf_and_clamps_to_50ms() {
+        let mut s = Spring1D::new(10.0, 380.0, 29.0);
+        s.target = 200.0;
+        s.step(f32::NAN);
+        assert_eq!(s.pos, 10.0);
+        s.step(f32::INFINITY);
+        assert_eq!(s.pos, 10.0);
+        s.step(f32::NEG_INFINITY);
+        assert_eq!(s.pos, 10.0);
+
+        let mut s_clamped = Spring1D::new(10.0, 380.0, 29.0);
+        s_clamped.target = 200.0;
+        s_clamped.step(0.05);
+        s.step(5.0);
+        assert!((s.pos - s_clamped.pos).abs() < 0.001);
+    }
+
+    #[test]
+    fn unc_paths_are_rejected_by_shelf_add_paths() {
+        for unc in [
+            r"\\server\share\file.pdf",
+            "//server/share/file.pdf",
+            r"\\?\UNC\server\share\file.pdf",
+            r"\\.\pipe\test",
+            r"\/server\share\a.txt",
+            r"/\server/share/a.txt",
+        ] {
+            assert!(is_unc_path(unc), "expected UNC blocked: {unc}");
+        }
+        assert!(!is_unc_path(r"C:\Temp\doc.pdf"));
+        assert!(!is_unc_path("D:/Notes/a.txt"));
+
+        let mut shelf = FileShelfStore::default();
+        let added = shelf.add_paths(&[
+            r"\\server\share\evil.pdf".to_string(),
+            "//server/share/evil.txt".to_string(),
+            r"\\?\UNC\evil\share\x.docx".to_string(),
+        ]);
+        assert_eq!(added, 0);
+        assert!(shelf.items.is_empty());
     }
 }

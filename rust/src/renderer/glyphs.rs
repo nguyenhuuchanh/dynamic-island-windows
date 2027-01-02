@@ -470,6 +470,82 @@ pub(super) fn draw_spark_glyph(
     }
 }
 
+pub(super) fn draw_sun_glyph(
+    ctx: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
+    stroke: &ID2D1StrokeStyle,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    col: Rgba,
+) {
+    set_col(brush, col);
+    unsafe {
+        ctx.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: r * 0.44,
+                radiusY: r * 0.44,
+            },
+            brush,
+        );
+        for i in 0..8 {
+            let ang = (i as f32) * (TAU / 8.0);
+            let (s, c) = ang.sin_cos();
+            ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: cx + c * r * 0.68,
+                    y: cy + s * r * 0.68,
+                },
+                D2D_POINT_2F {
+                    x: cx + c * r,
+                    y: cy + s * r,
+                },
+                brush,
+                1.35,
+                Some(stroke),
+            );
+        }
+    }
+}
+
+pub(super) fn draw_capslock_glyph(
+    ctx: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
+    stroke: &ID2D1StrokeStyle,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    col: Rgba,
+    active: bool,
+) {
+    set_col(brush, col);
+    unsafe {
+        let apex = D2D_POINT_2F { x: cx, y: cy - r * 0.92 };
+        let l_wing = D2D_POINT_2F { x: cx - r * 0.85, y: cy + r * 0.02 };
+        let r_wing = D2D_POINT_2F { x: cx + r * 0.85, y: cy + r * 0.02 };
+        let l_in = D2D_POINT_2F { x: cx - r * 0.36, y: cy + r * 0.02 };
+        let r_in = D2D_POINT_2F { x: cx + r * 0.36, y: cy + r * 0.02 };
+        let l_bot = D2D_POINT_2F { x: cx - r * 0.36, y: cy + r * 0.48 };
+        let r_bot = D2D_POINT_2F { x: cx + r * 0.36, y: cy + r * 0.48 };
+        ctx.DrawLine(apex, l_wing, brush, 1.35, Some(stroke));
+        ctx.DrawLine(apex, r_wing, brush, 1.35, Some(stroke));
+        ctx.DrawLine(l_wing, l_in, brush, 1.35, Some(stroke));
+        ctx.DrawLine(r_wing, r_in, brush, 1.35, Some(stroke));
+        ctx.DrawLine(l_in, l_bot, brush, 1.35, Some(stroke));
+        ctx.DrawLine(r_in, r_bot, brush, 1.35, Some(stroke));
+        ctx.DrawLine(l_bot, r_bot, brush, 1.35, Some(stroke));
+        let bar_y = cy + r * 0.84;
+        ctx.DrawLine(
+            D2D_POINT_2F { x: cx - r * 0.46, y: bar_y },
+            D2D_POINT_2F { x: cx + r * 0.46, y: bar_y },
+            brush,
+            if active { 2.0 } else { 1.25 },
+            Some(stroke),
+        );
+    }
+}
+
 pub(super) fn draw_power_glyph(
     ctx: &ID2D1DeviceContext,
     brush: &ID2D1SolidColorBrush,

@@ -8,7 +8,7 @@ use std::f32::consts::{PI, TAU};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F;
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1DeviceContext, ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_ALIASED,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE,
 };
 
@@ -16,8 +16,9 @@ use crate::state::{ExpandedTab, HitAction, HudKind, IslandAppState, RectF, Rgba,
 
 use super::borders::border_chip_color;
 use super::glyphs::{
-    battery_text_color, draw_battery_icon, draw_bolt_glyph, draw_diamond_glyph, draw_orb,
-    draw_power_glyph, draw_spark_glyph, draw_speaker_glyph,
+    battery_text_color, draw_battery_icon, draw_bolt_glyph, draw_capslock_glyph,
+    draw_diamond_glyph, draw_orb, draw_power_glyph, draw_spark_glyph, draw_speaker_glyph,
+    draw_sun_glyph,
 };
 use super::{
     draw_text, fill_round, get_transform, is_hovered, set_col, stroke_round, to_d2d_rect,
@@ -341,16 +342,37 @@ pub(super) fn draw_hud(
             14.0,
             state.is_muted,
         ),
+        HudKind::Brightness => draw_sun_glyph(
+            ctx,
+            brush,
+            &pipe.round_stroke,
+            icon_bg.x + 15.0,
+            icon_bg.y + 15.0,
+            6.8,
+            ink,
+        ),
+        HudKind::KeyLock => draw_capslock_glyph(
+            ctx,
+            brush,
+            &pipe.round_stroke,
+            icon_bg.x + 15.0,
+            icon_bg.y + 15.0,
+            6.5,
+            ink,
+            state.hud_progress > 0.5,
+        ),
         HudKind::Power => {
             draw_bolt_glyph(ctx, brush, icon_bg.x + 9.0, icon_bg.y + 7.5, 12.0, 15.0)
         }
         HudKind::Tool => draw_spark_glyph(ctx, brush, icon_bg.x + 15.0, icon_bg.y + 15.0, 6.5),
     }
 
-    let use_bar = matches!(state.hud_kind, HudKind::Volume | HudKind::Power)
-        && (state.hud_value.ends_with('%')
-            || state.hud_value == "AC"
-            || state.hud_value == "Tắt");
+    let use_bar = matches!(
+        state.hud_kind,
+        HudKind::Volume | HudKind::Brightness | HudKind::Power
+    ) && (state.hud_value.ends_with('%')
+        || state.hud_value == "AC"
+        || state.hud_value == "Tắt");
 
     if use_bar {
         draw_text(
@@ -707,11 +729,29 @@ pub(super) fn draw_expanded(
         (pill.h - 62.0).max(60.0),
     );
     let ba = body_alpha.clamp(0.0, 1.0);
+    let slide_x = state.tab_slide_x.pos;
+    let do_slide = slide_x.abs() > 0.15;
+    if do_slide {
+        unsafe {
+            pipe.ctx
+                .PushAxisAlignedClip(&to_d2d_rect(body), D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+    }
+    let slid_body = if do_slide {
+        RectF::new(body.x + slide_x, body.y, body.w, body.h)
+    } else {
+        body
+    };
     match state.active_tab {
-        ExpandedTab::Music => music::draw_music_tab(pipe, state, body, pal, accent, ba, hits),
-        ExpandedTab::Shelf => shelf::draw_shelf_tab(pipe, state, body, pal, ba, hits),
-        ExpandedTab::Clip => clip::draw_clip_tab(pipe, state, body, pal, accent, ba, hits),
-        ExpandedTab::Focus => focus::draw_focus_tab(pipe, state, body, pal, accent, ba, hits),
+        ExpandedTab::Music => music::draw_music_tab(pipe, state, slid_body, pal, accent, ba, hits),
+        ExpandedTab::Shelf => shelf::draw_shelf_tab(pipe, state, slid_body, pal, ba, hits),
+        ExpandedTab::Clip => clip::draw_clip_tab(pipe, state, slid_body, pal, accent, ba, hits),
+        ExpandedTab::Focus => focus::draw_focus_tab(pipe, state, slid_body, pal, accent, ba, hits),
+    }
+    if do_slide {
+        unsafe {
+            pipe.ctx.PopAxisAlignedClip();
+        }
     }
 
     // Bottom tactile handle bar (click to collapse)
